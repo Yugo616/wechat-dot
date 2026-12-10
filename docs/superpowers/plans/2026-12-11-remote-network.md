@@ -1,6 +1,6 @@
 # Remote Network Repair Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 免费、无需用户配置地打通微信操作页外网连接，并交付三平台更新。
 
@@ -31,11 +31,11 @@
 
 **Interfaces:** 保留 `RemotePanel.link(): Promise<string>`、`close(): Promise<void>`；内部 `endSession()` 仅结束 token、lease、临时文件。传输拥有 server、AbortController、tunnel；无会话时 API 返回 410。`remote.transportIdleMs=3600000`。
 
-- [ ] 添加结束后原链接 API 410、新链接同源但 token 不同的测试；验证空闲过期、暂停全部关闭、建链取消。
-- [ ] 运行 `node --import tsx --test tests/remote-server.test.ts`，确认预期失败。
-- [ ] 实现会话/传输生命周期分离与闲置回收，调整手机测试为 token 撤销语义。
-- [ ] 同命令全过并运行 `npm run check`。
-- [ ] 提交 `fix: reuse remote transport while revoking ended sessions`。
+- [x] 添加结束后原链接 API 410、新链接同源但 token 不同的测试；验证空闲过期、暂停全部关闭、建链取消。
+- [x] 运行 `node --import tsx --test tests/remote-server.test.ts`，确认预期失败。
+- [x] 实现会话/传输生命周期分离与闲置回收，调整手机测试为 token 撤销语义。
+- [x] 同命令全过并运行 `npm run check`。
+- [x] 提交 `fix: reuse remote transport while revoking ended sessions`。
 
 ### Task 2: Reachable, automatic free routing
 
@@ -43,11 +43,11 @@
 
 **Interfaces:** 保留 `StartTunnel(localUrl, signal, disconnected): Promise<Tunnel>`。`sshTunnelStarter(config): StartTunnel` 只转发指定 loopback 服务；`waitForPublic(url, expected, config, signal): Promise<void>` 校验健康响应。健康路径与值是传输创建时生成的随机 nonce，不是 API token。
 
-- [ ] 编写本地 SSH 与 HTTP 集成测试：正确转发，错误指纹拒绝，域名轮换/断线撤销，取消关闭 socket；公共响应失配/重定向拒绝、短暂失败重试和失败切换线路。
-- [ ] 运行新增测试，确认功能缺失导致失败。
-- [ ] 实现 SSH 转发、自动备用和公开就绪检查；读取 JSON 事件，按配置解析服务域名，不采纳无关链接。
-- [ ] 单元全过、`npm run check`、打包 Node 启动检查；真实外网手机 fixture 通过后才继续发布。
-- [ ] 提交 `fix: connect phone controls through a verified free relay`。
+- [x] 编写本地 SSH 与 HTTP 集成测试：正确转发，错误指纹拒绝，域名轮换/断线撤销，取消关闭 socket；公共响应失配/重定向拒绝、短暂失败重试和失败切换线路。
+- [x] 运行新增测试，确认功能缺失导致失败。
+- [x] 实现 SSH 转发、自动备用和公开就绪检查；读取 JSON 事件，按配置解析服务域名，不采纳无关链接。
+- [x] 单元全过、`npm run check`、打包 Node 启动检查；真实外网手机 fixture 通过后才继续发布。
+- [x] 提交 `fix: connect phone controls through a verified free relay`。
 
 ### Task 3: Deliver verified builds
 
@@ -55,7 +55,7 @@
 
 **Interfaces:** 沿用现有三平台构建、13 个发布资产及本机升级流程。
 
-- [ ] 记录真实 HTTPS fixture 和独立网络检查；README 区分已测能力与未测手机微信/云电脑。
-- [ ] 更新版本，完成一次独立全分支审查；修复重要问题并重跑受影响验证。
-- [ ] 构建三平台，核对安装启动、自动更新、发布资产的摘要；同步 GitHub。
-- [ ] 更新本机，核对安装版本和状态未变，报告结果与实际包体积。
+- [x] 记录真实 HTTPS fixture 和独立网络检查；README 区分已测能力与未测手机微信/云电脑。
+- [x] 更新版本，完成一次独立全分支审查；修复重要问题并重跑受影响验证。
+- [x] 构建三平台，核对安装启动、自动更新、发布资产的摘要；同步 GitHub。
+- [x] 更新本机，核对安装版本和状态未变，报告结果与实际包体积。
