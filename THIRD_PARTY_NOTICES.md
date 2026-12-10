@@ -40,4 +40,6 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 [Chrome for Testing](https://github.com/GoogleChromeLabs/chrome-for-testing) 在首次使用时从 Google 官方下载，不随本项目源码或安装包分发。其自身许可和第三方声明由浏览器提供。
 
-[cloudflared](https://github.com/cloudflare/cloudflared)（[Apache-2.0](https://github.com/cloudflare/cloudflared/blob/2026.12.0/LICENSE)，Copyright Cloudflare, Inc.）在首次打开微信操作页时从 Cloudflare 官方 Release 下载。本项目未修改该组件；固定版本和各平台 SHA-256 在 `config/defaults.json` 中。
+[cloudflared](https://github.com/cloudflare/cloudflared)（[Apache-2.0](https://github.com/cloudflare/cloudflared/blob/2026.12.0/LICENSE)，Copyright Cloudflare, Inc.）在备用线路需要时从 Cloudflare 官方 Release 下载。本项目未修改该组件；固定版本和各平台 SHA-256 在 `config/defaults.json` 中。
+
+操作页优先使用系统 OpenSSH。Windows 缺少该客户端时，从 [Microsoft Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH/releases) 下载未修改的便携包；包内保留 `LICENSE.txt`、`NOTICE.txt`，不运行服务安装脚本。版本和 SHA-256 见配置。免费转发由 [localhost.run](https://localhost.run/docs/free-tier) 提供；不创建用户账号。`ssh2`（MIT）仅用于测试本机 SSH 转发，不随程序分发。

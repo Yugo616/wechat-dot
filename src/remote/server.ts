@@ -7,6 +7,7 @@ import type { Config } from '../config';
 import type { RemoteFrame, RemoteInput } from './types';
 import { MediaStore } from '../media';
 import { remotePage } from './page';
+import type { Health } from './readiness';
 import { tunnelStarter, type StartTunnel, type Tunnel } from './tunnel';
 
 type RemoteDot = EventEmitter & {
@@ -17,7 +18,7 @@ type RemoteDot = EventEmitter & {
 type Result = { status: number; value: unknown };
 type Lease = { id: string; client: string; used: number; ready: Promise<void>; seq: number; fingerprint?: string; action?: Promise<Result>; holdUntil?: number; uploading?: boolean };
 type Session = { token: string; born: number; used: number; abort: AbortController; directory?: string; lease?: Lease; ready?: Promise<string> };
-type Transport = { abort: AbortController; used: number; server?: Server; tunnel?: Tunnel; ready?: Promise<Tunnel>; timer?: NodeJS.Timeout };
+type Transport = { abort: AbortController; used: number; health: Health; server?: Server; tunnel?: Tunnel; ready?: Promise<Tunnel>; timer?: NodeJS.Timeout };
 class HttpError extends Error { constructor(readonly status: number, text: string) { super(text); } }
 const expired = () => new HttpError(410, '操作页已结束，请回微信发送“打开操作页”。');
 const leaseEnded = () => new HttpError(409, '操作已暂停，点击“继续操作”即可连接。');
@@ -63,7 +64,7 @@ export class RemotePanel {
   private async open(session: Session): Promise<string> {
     await this.dot.bindRemoteLink(); this.alive(session);
     if (!this.transport) {
-      const transport: Transport = { abort: new AbortController(), used: this.now() };
+      const transport: Transport = { abort: new AbortController(), used: this.now(), health: { path: '/health/' + randomBytes(16).toString('hex'), value: randomBytes(32).toString('hex') } };
       this.transport = transport; transport.ready = this.openTransport(transport);
     }
     const transport = this.transport, tunnel = await transport.ready!;
@@ -76,7 +77,7 @@ export class RemotePanel {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     if (this.transport !== transport) throw expired();
     const address = server.address(); if (!address || typeof address === 'string') throw expired();
-    const tunnel = await this.startTunnel(`http://127.0.0.1:${address.port}`, transport.abort.signal, () => { if (this.transport === transport) void this.close(); });
+    const tunnel = await this.startTunnel(`http://127.0.0.1:${address.port}`, transport.abort.signal, () => { if (this.transport === transport) void this.close(); }, transport.health);
     if (this.transport !== transport) { await tunnel.close(); throw expired(); }
     transport.tunnel = tunnel;
     transport.timer = setInterval(() => { void this.sweep(transport); }, this.config.remote.sweepMs); transport.timer.unref();
@@ -186,6 +187,8 @@ export class RemotePanel {
     try {
       const path = req.url?.split('?')[0];
       if (req.method === 'GET' && path === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(remotePage.replace('__REMOTE_CONFIG__', JSON.stringify({ pollMs: this.config.remote.pollMs, requestTimeoutMs: this.config.remote.requestTimeoutMs, leaseMs: this.config.dot.remote.leaseMs, uploadTimeoutMs: this.config.dot.uploadTimeoutMs }))); return; }
+      const health = this.transport?.health;
+      if (health && req.method === 'GET' && path === health.path) { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(health.value); return; }
       const session = this.session; if (!session) throw expired();
       this.authenticate(session, req);
       if (req.method === 'POST' && path === '/api/connect') { respond({ status: 200, value: await this.connect(session, req) }); return; }
@@ -198,7 +201,8 @@ export class RemotePanel {
         const frame = await this.dot.remoteFrame(); this.checkLease(session, lease);
         if (frame.fileChooser) lease.holdUntil ??= this.now() + this.config.dot.uploadTimeoutMs;
         else if (!lease.uploading) lease.holdUntil = undefined;
-        respond({ status: 200, value: frame }); return;
+        const frameId = createHash('sha256').update(frame.image).digest('hex');
+        respond({ status: 200, value: { ...frame, frameId, image: req.headers['x-remote-frame'] === frameId ? undefined : frame.image } }); return;
       }
       if (req.method === 'POST' && path === '/api/release') { await this.release(session); respond({ status: 200, value: { ok: true } }); return; }
       if (req.method === 'POST' && path === '/api/input') {

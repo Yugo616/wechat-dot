@@ -16,6 +16,7 @@ const data = await mkdtemp(join(tmpdir(), 'wechat-dot-remote-ui-'));
 const resources = join(data, 'resources'); await mkdir(resources);
 if (process.env.WECHAT_DOT_BROWSER_RUNTIME) await symlink(resolve(process.env.WECHAT_DOT_BROWSER_RUNTIME), join(data, 'Browser Runtime'), process.platform === 'win32' ? 'junction' : 'dir');
 const config = JSON.parse(await readFile('config/defaults.json', 'utf8'));
+const external = process.env.WECHAT_DOT_TEST_TUNNEL === '1';
 const events = []; let loads = 0;
 const server = createServer(async (req, res) => {
   if (req.url === '/api/auth/session') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ user: { id: 'fixture-owner' } })); }
@@ -30,24 +31,27 @@ const server = createServer(async (req, res) => {
 });
 server.listen(0, '127.0.0.1'); await once(server, 'listening');
 const origin = `http://127.0.0.1:${server.address().port}`;
-config.dot.homeUrl = origin + '/'; config.dot.requestTimeoutMs = 15000; config.remote.pollMs = 250; config.dot.remote.leaseMs = 4000;
+config.dot.homeUrl = origin + '/'; config.dot.requestTimeoutMs = 15000; if (!external) { config.remote.pollMs = 250; config.dot.remote.leaseMs = 4000; }
 await buildExtension(resources, config.dot);
 configureRuntime({ userDirectory: data, extensionDirectory: resources, fetch });
 const dot = new DotClient(config.dot);
-const external = process.env.WECHAT_DOT_TEST_TUNNEL === '1';
-const panel = new RemotePanel(dot, config, data, external ? {} : { startTunnel: async url => ({ url, close: async () => {} }) });
+const started = Date.now();
+const progress = text => console.log(`${Date.now()-started}ms: ${text}`);
+if (external) { const getFrame = dot.remoteFrame.bind(dot); dot.remoteFrame = async () => { const frame = await getFrame(); progress(`frame ${frame.width}x${frame.height}, ${frame.image.length} base64 bytes`); return frame; }; dot.on('remote-ended', reason => progress('control ended: ' + reason)); dot.on('remote-active', active => progress('control active: ' + active)); }
+const panel = new RemotePanel(dot, config, data, external ? { status: progress } : { startTunnel: async url => ({ url, close: async () => {} }) });
 const wait = async (check, label, ms = 15000) => { const deadline = Date.now() + ms; while (!await check()) { if (Date.now() > deadline) throw new Error(label); await new Promise(r => setTimeout(r, 100)); } };
 let phone;
 try {
   await dot.open(false); await wait(() => loads > 0, 'fixture did not load');
   dot.profile = { id: 'fixture-dot', name: '测试 dot', roomId: 'fixture-room', accountId: '', userId: 'fixture-owner', url: origin + '/dots/home' };
-  const link = await panel.link();
+  const link = await panel.link(); if (external) progress('public link ready');
   const target = config.dot.runtime.platforms[`${process.platform}-${process.arch}`];
   phone = await chromium.launch({ executablePath: join(data, 'Browser Runtime', `${target.platform}-${config.dot.runtime.version}`, target.executable), headless: true });
   const context = await phone.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   const page = await context.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
   await wait(async () => { try { return (await fetch(new URL(link).origin)).ok; } catch { return false; } }, 'external page did not become reachable', 30000);
-  await page.goto(link); await page.locator('#screen').waitFor({ state: 'visible', timeout: 30000 });
+  await page.goto(link); if (external) progress('phone page loaded'); await page.locator('#screen').waitFor({ state: 'visible', timeout: 30000 });
+  if (external) progress('phone frame visible');
   assert.equal(await dot.window.url(), dot.profile.url, 'phone must show the original dot rather than the browser home page');
   assert.equal(new URL(page.url()).hash, '', 'phone does not retain the access token in visible URL');
   const click = async (x, y) => {
@@ -56,7 +60,13 @@ try {
     await page.touchscreen.tap(box.x + x / frame.width * box.width, box.y + y / frame.height * box.height);
   };
   await click(130, 125); await wait(() => events.some(e => e.kind === 'choice' && e.trusted), 'phone choice did not reach original card');
-  await click(130, 200); await page.locator('#text').fill('中文输入，保留原卡片'); await page.locator('#send').click();
+  let releaseFocus, sawFocus;
+  const focusing = new Promise(resolve => { sawFocus = resolve; }), heldFocus = new Promise(resolve => { releaseFocus = resolve; });
+  await page.route('**/api/input', async route => { sawFocus(); await heldFocus; await route.continue(); }, { times: 1 });
+  await click(130, 200); await focusing;
+  const disabledWhileFocusing = await page.locator('#send').isDisabled(); releaseFocus();
+  assert.equal(disabledWhileFocusing, true, 'send must not silently discard text while the previous focus action is pending');
+  await page.locator('#text').fill('中文输入，保留原卡片'); await page.locator('#send').click();
   await wait(() => events.some(e => e.kind === 'text' && e.value === '中文输入，保留原卡片'), 'phone text failed');
   await click(100, 280); await page.locator('#file').waitFor({ state: 'visible' });
   const file = join(data, 'phone.txt'); await writeFile(file, 'phone file 中文');
@@ -68,9 +78,9 @@ try {
   await chooser.setFiles(file);
   await wait(() => events.some(e => e.kind === 'file' && e.value === 'phone file 中文'), 'phone file failed');
   await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
-  await page.screenshot({ path: '/tmp/wechat-dot-remote-phone.png', fullPage: true });
+  await page.screenshot({ path: process.env.WECHAT_DOT_PHONE_SCREENSHOT || join(data, 'phone.png'), fullPage: true });
   await context.setOffline(true);
-  await page.locator('#resume').waitFor({ state: 'visible', timeout: 12000 });
+  await page.locator('#resume').waitFor({ state: 'visible', timeout: config.dot.remote.leaseMs + config.remote.requestTimeoutMs + 5000 });
   await page.locator('#end').click(); assert.doesNotMatch(await page.locator('#status').textContent(), /操作已结束/, 'failed close must not claim confirmation');
   await context.setOffline(false); await page.locator('#resume').click();
   await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));

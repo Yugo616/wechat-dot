@@ -3,12 +3,14 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import extract from 'extract-zip';
 import type { Config } from '../config';
+type Runtime = Omit<Config['remote']['runtime'], 'platforms'> & { platforms: Record<string, { asset: string; executable: string; sha256: string }> };
 
 type Options = { signal: AbortSignal; progress?: (text: string) => void; fetch?: typeof fetch; platform?: string; arch?: string };
 const installations = new Map<string, Promise<string>>();
 
-export async function ensureTunnel(config: Config['remote']['runtime'], root: string, options: Options): Promise<string> {
+export async function ensureTunnel(config: Runtime, root: string, options: Options): Promise<string> {
   options.signal.throwIfAborted();
   const platform = `${options.platform ?? process.platform}-${options.arch ?? process.arch}`;
   const target = config.platforms[platform as keyof typeof config.platforms];
@@ -41,6 +43,7 @@ export async function ensureTunnel(config: Config['remote']['runtime'], root: st
       if (hash.digest('hex') !== target.sha256) throw new Error('连接组件校验失败，正在重新下载。');
       await mkdir(unpacked);
       if (target.asset.endsWith('.tgz')) await promisify(execFile)('tar', ['-xzf', archive, '-C', unpacked], { timeout: config.setupTimeoutMs, signal });
+      else if (target.asset.endsWith('.zip')) await extract(archive, { dir: unpacked });
       else await rename(archive, join(unpacked, target.executable));
       await access(join(unpacked, target.executable));
       if (!platform.startsWith('win32-')) await chmod(join(unpacked, target.executable), 0o700);

@@ -39,6 +39,17 @@ test('remote page contains no credentials and its APIs require a token and activ
   assert.equal(f.stats().starts, 1);
 });
 
+test('unchanged frames send metadata without retransmitting the same image', async t => {
+  const f = await fixture(t), { body } = await f.connect(), headers = { 'X-Remote-Lease': body.lease };
+  const first = await (await f.call('/api/frame', undefined, headers)).json() as any;
+  assert.equal(first.image, 'jpeg'); assert.ok(first.frameId);
+  const same = await (await f.call('/api/frame', undefined, { ...headers, 'X-Remote-Frame': first.frameId })).json() as any;
+  assert.equal(same.image, undefined); assert.equal(same.width, 800); assert.equal(same.tabId, 1);
+  f.dot.remoteFrame = async () => ({ image: 'different', width: 800, height: 600, tabId: 1, tabs: [{ id: 1, title: 'dot' }] });
+  const changed = await (await f.call('/api/frame', undefined, { ...headers, 'X-Remote-Frame': first.frameId })).json() as any;
+  assert.equal(changed.image, 'different'); assert.notEqual(changed.frameId, first.frameId);
+});
+
 test('actions are ordered, deduplicated, and never replayed after an uncertain result', async t => {
   const f = await fixture(t), { body } = await f.connect(), headers = { 'X-Remote-Lease': body.lease };
   const action = { seq: 1, input: { kind: 'click', x: 0.5, y: 0.5 } };

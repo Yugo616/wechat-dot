@@ -2,15 +2,23 @@
 
 ## 微信操作页
 
-`src/remote/` 提供独立的手机页面、loopback HTTP 服务和按需 cloudflared 通道。前端使用截图和明确的输入动作，不复制 ChatGPT 的私有组件，也不把登录凭据发给手机。连接组件由 `src/extension/remote.ts` 在专用 Chrome 内按需附加，停止后解除。个人 Chrome 的手动扩展模式不提供远程操作。
+`src/remote/` 提供独立的手机页面、loopback HTTP 服务和自动选择的免费通道。前端使用截图和明确的输入动作，不复制 ChatGPT 的私有组件，也不把登录凭据发给手机。连接组件由 `src/extension/remote.ts` 在专用 Chrome 内按需附加，停止后解除。个人 Chrome 的手动扩展模式不提供远程操作。
 
 令牌放在链接 fragment，由页面以 Authorization 请求头提交；接口不提供任意 JavaScript 或 CDP 转发。根标签及其 opener 子标签可操作。手机控制和桥接发送共用页面写入权；断开、暂停、账号切换和浏览器重连结束控制。输入按序号去重，结果不明时先刷新画面，不重放提交。短租约覆盖未收到关闭事件的情况。
 
 互动通知使用 `interaction:<消息ID>`，与最终回复分开去重。链接只在发送时生成，不写入持久队列。暂存、恢复和清空沿用现有机制；链接准备使用附件通道，普通文字回复继续发送。
 
-通道使用免费 Quick Tunnel，域名临时分配，不依赖 SSE。组件版本、官方地址、GitHub 资产 SHA-256、超时和重试间隔集中在 `config/defaults.json`。下载验证通过后原子安装；只结束本程序启动的进程。临时服务限流时延长重试间隔，最长 5 分钟。
+通道优先使用 localhost.run 的匿名 OpenSSH 转发，固定服务端公钥，不读取个人 SSH 配置、密钥或代理。Windows 没有系统 SSH 时自动下载 Microsoft 官方便携包；不安装服务。SSH 线路不可用时自动尝试 Cloudflare Quick Tunnel。每条线路都要通过公开 HTTPS 的随机健康响应检查，才会把操作链接发给微信。服务端广告页、重定向或“已注册但还不能打开”不算成功。
+
+结束手机操作只撤销 token、控制租约和临时上传，短期复用已有传输；空闲一小时、暂停、退出或账号变化关闭通道。新会话始终换 token。服务换域名或断线时旧链接撤销，下一次请求自动重新连接。线路都失败时沿用最长 5 分钟的退避，不阻塞文字收发。
+
+画面按手机需求限制宽度，保留原 CSS 坐标；相同 JPEG 只发送元数据，减少慢线路的传输。默认控制租约 30 秒，选文件/上传期间单独保留控制。动作未确认时按钮显示等待状态，不重放提交。
+
+服务地址、公钥、组件版本、GitHub 资产 SHA-256、超时和重试间隔集中在 `config/defaults.json`。下载验证后原子安装；只结束本程序启动的进程，不依赖 SSE。
 
 本地验证：`node --import tsx tests/remote-browser.mjs`、`node --import tsx tests/remote-ui.mjs`。后者加 `WECHAT_DOT_TEST_TUNNEL=1` 可验证真实临时 HTTPS 通道；两者只使用模拟页面和临时资料。`WECHAT_DOT_BROWSER_RUNTIME` 可指定已有的浏览器二进制缓存，测试资料仍单独创建。
+
+Windows 的 `tests/remote-portable.mjs` 额外验证缺少系统 SSH 时的自动准备。构建工作流的 `probe_url` / `probe_text` 输入用于从独立 GitHub 网络检查临时测试服务，不接收真实操作令牌。
 
 真实网页版是否提供云浏览器接管入口，需要另行验证。普通 iframe 测试通过不等于云电脑接管通过。
 

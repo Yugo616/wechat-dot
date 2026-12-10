@@ -23,11 +23,12 @@ function browserFixture() {
         events.push({ method, params });
         if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 800, clientHeight: 600 }, cssLayoutViewport: { clientWidth: 800, clientHeight: 600 } };
         if (method === 'Page.captureScreenshot') return { data: 'fixture-jpeg' };
+        if (method === 'Runtime.evaluate') return { result: { value: 2 } };
         return {};
       }
     }
   };
-  const control = new RemoteBrowserControl(api as any, { homeUrl: 'https://chatgpt.test/', leaseMs: 30000, imageQuality: 65 });
+  const control = new RemoteBrowserControl(api as any, { homeUrl: 'https://chatgpt.test/', leaseMs: 30000, imageQuality: 65, imageMaxWidth: 960 });
   return { control, api, tabs, attached, events };
 }
 
@@ -41,6 +42,15 @@ test('remote input is disabled before an explicit session and after it ends', as
   await f.control.stop();
   assert.equal(f.attached.size, 0);
   await assert.rejects(f.control.frame(), /结束|开启/);
+});
+
+test('retina screenshots are sized for the phone without changing click coordinates', async t => {
+  const f = browserFixture(); t.after(() => f.control.stop()); await f.control.start(1);
+  const frame = await f.control.frame(); assert.equal(frame.width, 800); assert.equal(frame.height, 600);
+  const capture = f.events.find(e => e.method === 'Page.captureScreenshot');
+  assert.deepEqual(capture?.params.clip, { x: 0, y: 0, width: 800, height: 600, scale: 0.6 });
+  await f.control.input({ kind: 'click', x: 0.5, y: 0.5 });
+  assert.equal(f.events.find(e => e.method === 'Input.dispatchMouseEvent')?.params.x, 400);
 });
 
 test('only the fixed dot tab and its opened child tabs can be controlled', async t => {

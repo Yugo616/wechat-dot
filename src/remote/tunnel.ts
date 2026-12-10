@@ -3,9 +3,11 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config';
 import { ensureTunnel } from './runtime';
+import { sshTunnelStarter } from './ssh';
+import { waitForPublic, type Health } from './readiness';
 
 export interface Tunnel { url: string; close(): Promise<void> }
-export type StartTunnel = (localUrl: string, signal: AbortSignal, disconnected: () => void) => Promise<Tunnel>;
+export type StartTunnel = (localUrl: string, signal: AbortSignal, disconnected: () => void, health?: Health) => Promise<Tunnel>;
 
 export function tunnelAddress(output: string, hostname: string): string | undefined {
   for (const candidate of output.match(/https:\/\/[^\s"'<>|]+/g) ?? []) {
@@ -17,7 +19,7 @@ export function tunnelAddress(output: string, hostname: string): string | undefi
   }
 }
 
-export function tunnelStarter(config: Config['remote'], directory: string, progress?: (text: string) => void): StartTunnel {
+export function cloudflareTunnelStarter(config: Config['remote'], directory: string, progress?: (text: string) => void): StartTunnel {
   return async (localUrl, signal, disconnected) => {
     const root = join(directory, 'Remote Runtime');
     const executable = await ensureTunnel(config.runtime, root, { signal, progress });
@@ -54,4 +56,28 @@ export function tunnelStarter(config: Config['remote'], directory: string, progr
     signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort();
     try { return await pending; } catch (error) { await close(); throw error; }
   };
+}
+
+export function verifiedTunnelStarter(routes: StartTunnel[], config: Config['remote']['readiness'], progress?: (text: string) => void): StartTunnel {
+  return async (localUrl, signal, disconnected, health) => {
+    for (const start of routes) {
+      signal.throwIfAborted();
+      const route = new AbortController(), active = AbortSignal.any([signal, route.signal]);
+      let tunnel: Tunnel | undefined, published = false;
+      try {
+        tunnel = await start(localUrl, active, () => { route.abort(); if (published) { published = false; disconnected(); } });
+        if (health) { progress?.('正在确认手机操作页可以打开…'); await waitForPublic(tunnel.url, health, config, active); }
+        active.throwIfAborted(); published = true;
+        return { url: tunnel.url, close: async () => { published = false; route.abort(); await tunnel!.close(); } };
+      } catch {
+        route.abort(); await tunnel?.close().catch(() => {}); signal.throwIfAborted();
+        progress?.('正在尝试另一条操作页线路…');
+      }
+    }
+    throw new Error('操作页暂时连不上，正在自动重试。文字聊天可以继续。');
+  };
+}
+
+export function tunnelStarter(config: Config['remote'], directory: string, progress?: (text: string) => void): StartTunnel {
+  return verifiedTunnelStarter([sshTunnelStarter(config.ssh, directory, progress), cloudflareTunnelStarter(config, directory, progress)], config.readiness, progress);
 }

@@ -1,7 +1,7 @@
 import type { RemoteFrame, RemoteInput } from '../remote/types';
 
 type Target = { tabId: number; sessionId?: string };
-type Options = { homeUrl: string; leaseMs: number; imageQuality: number; uploadTimeoutMs?: number };
+type Options = { homeUrl: string; leaseMs: number; imageQuality: number; imageMaxWidth: number; uploadTimeoutMs?: number };
 const keys: Record<string, [string, number]> = {
   Enter: ['Enter', 13], Backspace: ['Backspace', 8], Tab: ['Tab', 9], Escape: ['Escape', 27],
   ArrowLeft: ['ArrowLeft', 37], ArrowUp: ['ArrowUp', 38], ArrowRight: ['ArrowRight', 39], ArrowDown: ['ArrowDown', 40],
@@ -122,7 +122,10 @@ export class RemoteBrowserControl {
       const id = this.alive(generation), target = await this.attach(id, generation);
       const metrics = await this.command(target, 'Page.getLayoutMetrics', {}, generation);
       const viewport = metrics.cssVisualViewport ?? metrics.cssLayoutViewport;
-      const screenshot = await this.command(target, 'Page.captureScreenshot', { format: 'jpeg', quality: this.options.imageQuality, captureBeyondViewport: false, fromSurface: true }, generation);
+      const ratio = await this.command(target, 'Runtime.evaluate', { expression: 'window.devicePixelRatio', returnByValue: true }, generation);
+      const scale = Math.min(1, this.options.imageMaxWidth / (viewport.clientWidth * Math.max(1, Number(ratio.result?.value) || 1)));
+      const screenshot = await this.command(target, 'Page.captureScreenshot', { format: 'jpeg', quality: this.options.imageQuality, captureBeyondViewport: false, fromSurface: true,
+        clip: { x: viewport.pageX ?? 0, y: viewport.pageY ?? 0, width: viewport.clientWidth, height: viewport.clientHeight, scale } }, generation);
       const tabs = (await this.api.tabs.query({})).filter(t => t.id !== undefined && this.allowed.has(t.id) && /^https?:\/\//.test(t.url ?? ''));
       this.alive(generation);
       return { image: screenshot.data, width: viewport.clientWidth, height: viewport.clientHeight, tabId: id,
