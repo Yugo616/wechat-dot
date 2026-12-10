@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createCipheriv, createDecipheriv } from 'node:crypto';
@@ -10,9 +10,14 @@ import { buildExtension } from '../scripts/extension.mjs';
 import { nativeClient } from './native-client.mjs';
 
 const data = await mkdtemp(join(tmpdir(), 'wechat-dot-native-browser-'));
+if (process.env.WECHAT_DOT_BROWSER_RUNTIME) await symlink(resolve(process.env.WECHAT_DOT_BROWSER_RUNTIME), join(data, 'Browser Runtime'), process.platform === 'win32' ? 'junction' : 'dir');
 const resources = join(data, 'resources'); await mkdir(resources);
 const defaults = JSON.parse(await readFile('config/defaults.json', 'utf8'));
 const version = JSON.parse(await readFile('package.json', 'utf8')).version;
+// Reopen the managed browser after an unclean exit, without a manual restore step.
+const profile = join(data, defaults.dot.runtime.profileDirectory, 'Default');
+await mkdir(profile, { recursive: true });
+await writeFile(join(profile, 'Preferences'), JSON.stringify({ profile: { exit_type: 'Crashed', exited_cleanly: false } }));
 let client, pageLoads = 0, incoming = [], sent = [], nativeSends = [], transcripts = 0, ticket;
 const messages = [{ id: 'history', account_user_id: 'dot-member', content: { text: '历史不要重发' } }];
 const uploaded = new Map(), cdn = [], key = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
@@ -83,5 +88,5 @@ try {
   assert.equal(sent.length, 6, 'Restart must not replay delivered messages');
   messages.push({ id: 'proactive', account_user_id: 'dot-member', content: { text: '主动消息' } }); await waitFor(() => sent.length === 7, 'Native proactive message failed');
   await client.request('action', 'pause'); await client.close(); client = nativeClient(host); assert.equal((await client.request('status')).running, false);
-  console.log('PASS: bundled Node + dedicated browser: login, text, image/file bytes, voice fallback, supplied transcript, proactive reply, dedup and paused restart. Local fixtures only.');
+  console.log('PASS: bundled Node + dedicated browser: unclean-exit startup, login, text, image/file bytes, voice fallback, supplied transcript, proactive reply, dedup and paused restart. Local fixtures only.');
 } finally { await client?.close(); server.closeAllConnections(); server.close(); await rm(data, { recursive: true, force: true, maxRetries: 4 }); }
