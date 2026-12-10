@@ -9,6 +9,11 @@ import { collectNewMessages, messageBaseline } from './protocol';
 import { DotAccessError } from './errors';
 import { ExtensionBrowser } from './extension-browser';
 import { sameDotConnection } from './profile';
+import type { RemoteFrame, RemoteInput } from '../remote/types';
+
+export class DotRemoteBusyError extends Error {
+  constructor() { super('正在手机上操作 dot，结束后会继续发送微信消息。'); }
+}
 
 export class DotClient extends EventEmitter {
   window?: DotBrowser;
@@ -17,11 +22,14 @@ export class DotClient extends EventEmitter {
   private headers: Record<string, string> = {};
   private prefix: string;
   private opening?: Promise<void>;
+  private pageTask?: Promise<unknown>;
+  private remoteSession?: { browser: DotBrowser; profile: DotProfile; ready?: Promise<void> };
   private posts = new Map<string, { requestId: string; text: string }>();
   private pending?: { text: string; fileIds: string[]; resolve: (id: string) => void; reject: (e: Error) => void; onRequest: (id: string) => Promise<void> };
   private uploading?: { requests: Set<string>; ids: string[]; expected: number; resolve: (ids: string[]) => void; reject: (error: Error) => void };
   constructor(readonly config: Config['dot']) { super(); this.prefix = config.apiPrefixes[0]; }
   get isOpening(): boolean { return Boolean(this.opening); }
+  get remoteActive(): boolean { return Boolean(this.remoteSession); }
   private createBrowser(): DotBrowser { return this.config.browser === 'embedded' ? new DotBrowser(this.config) : new ExtensionBrowser(this.config); }
 
   async login(): Promise<boolean> {
@@ -53,6 +61,7 @@ export class DotClient extends EventEmitter {
     browser.on('progress', message => { if (this.window === browser) this.emit('progress', message); });
     browser.on('closed', () => {
       if (this.window !== browser) return;
+      void this.endRemote();
       this.window = undefined; this.profile = undefined; this.headers = {}; this.members = new Set();
       this.emit('closed');
     });
@@ -78,6 +87,7 @@ export class DotClient extends EventEmitter {
   }
 
   private async observe(method: string, p: any): Promise<void> {
+    if (method === 'Remote.closed') { await this.endRemote(p.reason ?? 'closed'); return; }
     if (method === 'Network.requestWillBeSent') {
       const request = p.request, url = new URL(request.url);
       if (url.origin !== new URL(this.config.homeUrl).origin) return;
@@ -85,6 +95,7 @@ export class DotClient extends EventEmitter {
       if (!prefix) return;
       this.prefix = prefix;
       for (const [key, value] of Object.entries(request.headers)) {
+        if (key.toLowerCase() === 'chatgpt-account-id' && this.remoteSession?.profile.accountId && value !== this.remoteSession.profile.accountId) void this.endRemote();
         if (['authorization', 'chatgpt-account-id'].includes(key.toLowerCase())) this.headers[key.toLowerCase()] = String(value);
       }
       if (request.method === 'POST' && this.uploading && url.pathname === this.prefix + this.path(this.config.filesPath).replace(/\/$/, '')) this.uploading.requests.add(p.requestId);
@@ -206,6 +217,9 @@ export class DotClient extends EventEmitter {
     finally { clearTimeout(timer); this.uploading = undefined; }
   }
   async clearDraft(text: string, files: LocalFile[]): Promise<void> {
+    return this.writePage(() => this.clearPageDraft(text, files));
+  }
+  private async clearPageDraft(text: string, files: LocalFile[]): Promise<void> {
     if (!this.window || !this.profile) throw new Error('ChatGPT 浏览器已断开，正在恢复。');
     const page = this.window;
     if (await page.url() !== this.profile.url) await page.navigate(this.profile.url);
@@ -217,6 +231,9 @@ export class DotClient extends EventEmitter {
     }
   }
   async send(text: string, files: LocalFile[], onRequest: (id: string) => Promise<void>, beforeSubmit: () => Promise<void>, preparation: { resume: boolean; begin: () => Promise<void>; reset: () => Promise<void>; notSubmitted: () => Promise<void> }): Promise<string> {
+    return this.writePage(() => this.sendPageMessage(text, files, onRequest, beforeSubmit, preparation));
+  }
+  private async sendPageMessage(text: string, files: LocalFile[], onRequest: (id: string) => Promise<void>, beforeSubmit: () => Promise<void>, preparation: { resume: boolean; begin: () => Promise<void>; reset: () => Promise<void>; notSubmitted: () => Promise<void> }): Promise<string> {
     if (!this.profile || !this.window) throw new Error('请先连接 dot。');
     if (this.pending) throw new Error('上一条消息仍在发送。');
     await this.discover();
@@ -256,9 +273,68 @@ export class DotClient extends EventEmitter {
     } finally { clearTimeout(timer); this.pending = undefined; }
   }
   async dispose(): Promise<void> {
+    const remoteClosed = this.endRemote();
     this.opening = undefined;
     const browser = this.window;
     this.window = undefined; this.profile = undefined; this.headers = {}; this.members = new Set();
+    await remoteClosed;
     await browser?.dispose();
   }
+
+  private writePage<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.remoteActive) return Promise.reject(new DotRemoteBusyError());
+    const task = (this.pageTask ?? Promise.resolve()).catch(() => {}).then(() => {
+      if (this.remoteActive) throw new DotRemoteBusyError();
+      return operation();
+    });
+    this.pageTask = task;
+    return task.finally(() => { if (this.pageTask === task) this.pageTask = undefined; });
+  }
+  async beginRemote(): Promise<void> {
+    if (this.remoteSession) return this.remoteSession.ready;
+    if (!this.window || !this.profile || this.window.manualLogin) throw new Error('请先连接自己的 dot。');
+    const session = this.remoteSession = { browser: this.window, profile: { ...this.profile }, ready: undefined as Promise<void> | undefined };
+    session.ready = (async () => {
+      await this.pageTask?.catch(() => {});
+      await this.checkRemoteIdentity(session);
+      await session.browser.remote('start');
+      this.checkRemoteSession(session);
+      this.emit('remote-active', true);
+    })().catch(async error => { if (this.remoteSession === session) await this.endRemote(); throw error; });
+    return session.ready;
+  }
+  async endRemote(reason = 'closed'): Promise<void> {
+    const session = this.remoteSession;
+    if (!session) return;
+    this.remoteSession = undefined;
+    this.emit('remote-active', false);
+    this.emit('remote-ended', reason);
+    await session.browser.remote('stop').catch(() => {});
+  }
+  private checkRemoteSession(session: NonNullable<DotClient['remoteSession']>): void {
+    if (this.remoteSession !== session || this.window !== session.browser || !this.profile || !sameDotConnection(this.profile, session.profile)) throw new Error('dot 连接已变化，请重新打开操作页。');
+  }
+  private async checkRemoteIdentity(session: NonNullable<DotClient['remoteSession']>): Promise<void> {
+    try {
+      this.checkRemoteSession(session);
+      const result = await session.browser.run('request', { url: this.config.sessionPath, timeoutMs: this.config.requestTimeoutMs });
+      const login = this.json(result);
+      this.checkRemoteSession(session);
+      if (!login.user?.id || login.user.id !== session.profile.userId || login.account?.id && session.profile.accountId && login.account.id !== session.profile.accountId) throw new Error('ChatGPT 账号已切换，请重新连接 dot。');
+    } catch (error) { if (this.remoteSession === session) await this.endRemote(); throw error; }
+  }
+  private async remoteOperation<T>(operation: string, args: object = {}): Promise<T> {
+    const session = this.remoteSession;
+    if (!session) throw new Error('远程操作已结束，请重新打开操作页。');
+    await session.ready;
+    await this.checkRemoteIdentity(session);
+    try {
+      const result = await session.browser.remote(operation, args);
+      this.checkRemoteSession(session);
+      return result;
+    } catch (error) { if (this.remoteSession === session && this.window !== session.browser) await this.endRemote(); throw error; }
+  }
+  remoteFrame(): Promise<RemoteFrame> { return this.remoteOperation('frame'); }
+  remoteInput(input: RemoteInput): Promise<void> { return this.remoteOperation('input', { input }); }
+  remoteUpload(files: string[]): Promise<void> { return this.remoteOperation('upload', { files }); }
 }

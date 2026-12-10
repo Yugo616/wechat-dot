@@ -1,10 +1,15 @@
 import { config } from './config';
 import { dotPageAction, pageResult } from '../dot/page';
 import { markDedicatedPage } from '../dot/page-identity';
+import { RemoteBrowserControl } from './remote';
 
 let socket: WebSocket | undefined;
 let connecting: Promise<void> | undefined;
 let tabId: number | undefined;
+const remote = new RemoteBrowserControl(chrome, { homeUrl: config.homeUrl, ...config.remote }, reason => {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.closed', params: { reason } }));
+});
+let remoteTasks: Promise<unknown> = Promise.resolve();
 
 async function dotTab(active = false): Promise<chrome.tabs.Tab> {
   tabId ??= (await chrome.storage.session.get('dotTab')).dotTab as number | undefined;
@@ -26,6 +31,21 @@ async function dotTab(active = false): Promise<chrome.tabs.Tab> {
   return tab;
 }
 async function handle(action: string, args: any): Promise<any> {
+  if (action === 'remote') {
+    if (config.browser === 'extension') throw new Error('远程操作只用于 WeChat Dot 的专用浏览器。');
+    const task = remoteTasks.catch(() => {}).then(async () => {
+      switch (args.operation) {
+        case 'start': return remote.start((await dotTab()).id!);
+        case 'stop': return remote.stop();
+        case 'frame': return remote.frame();
+        case 'input': return remote.input(args.input);
+        case 'upload': return remote.upload(args.files);
+        default: throw new Error('未知的远程操作。');
+      }
+    });
+    remoteTasks = task.catch(() => {});
+    return task;
+  }
   const tab = await dotTab(action === 'show');
   if (action === 'show') return;
   if (action === 'hide') { await chrome.windows.update(tab.windowId, { state: 'minimized' }); return; }
@@ -55,6 +75,7 @@ async function connect(): Promise<void> {
       } catch (e) { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: request.id, error: (e as Error).message, errorName: (e as Error).name })); }
     };
     ws.onclose = () => {
+      void remote.stop('disconnected');
       if (socket === ws) socket = undefined;
       void chrome.action.setBadgeText({ text: '' });
       if (config.browser !== 'extension') setTimeout(() => { void resume(); }, config.pollIntervalMs);

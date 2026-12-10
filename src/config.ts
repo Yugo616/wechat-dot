@@ -10,6 +10,7 @@ export async function loadConfig(appDirectory: string, userDirectory: string): P
   const storage = { ...base.storage, ...custom.storage };
   const dot = { ...base.dot, ...custom.dot };
   dot.extension = { ...base.dot.extension, ...custom.dot?.extension };
+  dot.remote = { ...base.dot.remote, ...custom.dot?.remote };
   // A downloaded file is returned as base64 plus JSON metadata over the local connection.
   dot.extension.maxPayloadBytes = Math.max(dot.extension.maxPayloadBytes, Math.ceil(storage.maxMediaBytes * 4 / 3) + 65536);
   return {

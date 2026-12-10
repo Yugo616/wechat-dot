@@ -63,6 +63,7 @@ export class DotBrowser extends EventEmitter {
     this.child.on('error', e => this.emit('problem', new Error(`浏览器启动失败：${e.message}`)));
   }
   protected async loginArguments(): Promise<string[]> { return []; }
+  async remote(_operation: string, _args: object = {}): Promise<any> { throw new Error('请使用 WeChat Dot 的专用浏览器打开操作页。'); }
   async finishLogin(): Promise<boolean> { return false; }
   private async executable(): Promise<string | undefined> {
     if (this.config.browser === 'embedded') return;

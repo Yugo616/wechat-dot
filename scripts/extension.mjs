@@ -17,7 +17,7 @@ export async function buildExtension(directory, override) {
   await writeFile(join(directory, 'worker.js'), "importScripts('config.js', 'background.js');\n");
   await writeFile(join(directory, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'WeChat Dot', version: pkg.version.split('-')[0], version_name: pkg.version,
     description: '连接这台电脑上的微信与自己的 dot。', key: defaults.dot.extension.publicKey, minimum_chrome_version: '116',
-    permissions: ['scripting', 'storage', 'alarms'], host_permissions: [origin + '/*'],
+    permissions: ['scripting', 'storage', 'alarms', ...(defaults.dot.browser === 'extension' ? [] : ['debugger', 'tabs'])], host_permissions: [origin + '/*'],
     background: { service_worker: 'worker.js' }, action: { default_popup: 'popup.html' },
     content_scripts: [
       { matches: [origin + '/*'], js: ['config.js', 'monitor.js'], run_at: 'document_start', world: 'MAIN' },

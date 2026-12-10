@@ -61,6 +61,10 @@ export class ExtensionBrowser extends DotBrowser {
     if (show) await this.show();
   }
   override run(action: string, args: any = {}): Promise<any> { return this.link.request('run', { action, args }); }
+  override remote(operation: string, args: object = {}): Promise<any> {
+    if (!this.managed) return Promise.reject(new Error('远程操作只用于 WeChat Dot 的专用浏览器。'));
+    return this.link.request('remote', { operation, ...args });
+  }
   override async command(method: string, params: any = {}): Promise<any> {
     if (method !== 'Network.getResponseBody') throw new Error('Chrome 扩展不提供调试命令。');
     const body = this.bodies.get(params.requestId); this.bodies.delete(params.requestId);
