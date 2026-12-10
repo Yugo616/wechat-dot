@@ -48,6 +48,8 @@ async function quit(page) { const exit = once(child, 'exit'); await page.evaluat
 try {
   let page = await launch();
   await page.getByRole('button', { name: '查看', exact: true }).click();
+  // Loading the list crosses the native bridge after the click has returned.
+  await page.locator('.backlog-row').nth(state.inbound.length - 1).waitFor();
   assert.equal(await page.locator('.backlog-row').count(), 3);
   await page.locator('.backlog-row').first().getByRole('button', { name: '恢复', exact: true }).click();
   await page.getByText('已恢复 1 条消息。开始转发后发送。', { exact: true }).waitFor();
