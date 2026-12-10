@@ -6,7 +6,7 @@ import type { AppStatus, BacklogSelection, BridgeTask, DotAttachment, InboundJob
 import { countBacklog, discardHeldContent, isHeld, manageBacklog } from './backlog';
 import { StateStore } from './state';
 import { WeixinClient, WeixinExpiredError, WeixinSendRejectedError } from './weixin/client';
-import { DotClient } from './dot/client';
+import { DotClient, DotRemoteBusyError } from './dot/client';
 import { DotAccessError } from './dot/errors';
 import { acceptDot, acceptWeixin, expireBacklog, nextInbound, splitText } from './queue';
 import { MediaStore, MessageContentError } from './media';
@@ -27,7 +27,8 @@ export class Bridge {
   private failures = new Map<BridgeTask, { error: Error; retry?: RetryStatus }>();
   private readonly media: MediaStore;
   private readonly weixinMedia: WeixinMedia;
-  constructor(readonly store: StateStore, readonly weixin: WeixinClient, readonly dot: DotClient, readonly config: Config, readonly status: (patch: Partial<AppStatus>) => void) {
+  constructor(readonly store: StateStore, readonly weixin: WeixinClient, readonly dot: DotClient, readonly config: Config, readonly status: (patch: Partial<AppStatus>) => void,
+    private remote?: { link(): Promise<string>; close(): Promise<void> }) {
     this.media = new MediaStore(store.directory, config.storage);
     this.weixinMedia = new WeixinMedia(weixin, this.media);
   }
@@ -103,6 +104,7 @@ export class Bridge {
   }
   async pause(): Promise<void> {
     this.controller?.abort();
+    await this.remote?.close();
     await this.starting?.catch(() => {});
     await this.tasks;
     this.controller = undefined;
@@ -161,12 +163,18 @@ export class Bridge {
   }
   private async stopForAccess(error: DotAccessError | WeixinExpiredError): Promise<void> {
     this.controller?.abort();
+    await this.remote?.close();
     await this.store.update(s => { s.enabled = false; });
     this.failures.clear();
     this.status({ running: false, ...(error instanceof WeixinExpiredError ? { weixin: 'error', weixinDetail: error.message } : { dot: 'error', dotDetail: error.message }), problem: error.message, weixinRetry: undefined, dotRetry: undefined, retries: {},
       needsReview: nextInbound(this.store.data)?.phase === 'sending' });
   }
   private async submit(signal?: AbortSignal): Promise<void> {
+    if (this.dot.remoteActive) return;
+    try { await this.submitNext(signal); }
+    catch (error) { if (!(error instanceof DotRemoteBusyError)) throw error; }
+  }
+  private async submitNext(signal?: AbortSignal): Promise<void> {
     await this.expire();
     for (const expired of this.store.data.inbound.filter(j => j.expired && j.composing)) {
       await this.dot.clearDraft(expired.prepared?.text ?? expired.text ?? '', expired.prepared?.files ?? []);
@@ -175,6 +183,16 @@ export class Bridge {
     signal?.throwIfAborted();
     const job = nextInbound(this.store.data);
     if (!job) return;
+    const items = job.message.item_list ?? [];
+    if (this.remote && job.phase === 'pending' && items.length === 1 && items[0].text_item?.text?.trim() === '打开操作页') {
+      await this.store.update(s => {
+        s.inbound.find(j => j.id === job.id)!.phase = 'done';
+        const id = `operation-page:${job.id}`;
+        if (!s.outbound.some(j => j.id === id)) s.outbound.push({ id, phase: 'pending', part: 0, queuedAt: Date.now(),
+          message: { id, text: '', attachments: [], complete: true, createdAt: new Date().toISOString(), interactive: { kind: 'card' } } });
+      });
+      return;
+    }
     if (job.phase === 'sending') {
       const found = job.requestId && await this.dot.findRequest(job.requestId, job.beforeCursor ?? '');
       if (found) {
@@ -221,7 +239,7 @@ export class Bridge {
       reset: () => this.store.update(s => { delete s.inbound.find(j => j.id === job.id)!.composing; }),
       notSubmitted: () => this.store.update(s => { const j = s.inbound.find(j => j.id === job.id)!; if (!j.expired) j.phase = 'pending'; })
     }).catch(async error => {
-      if (error instanceof ExpiredMessageError) return undefined;
+      if (error instanceof ExpiredMessageError || error instanceof DotRemoteBusyError) return undefined;
       await this.store.update(s => { s.inbound.find(j => j.id === job.id)!.lastError = (error as Error).message; });
       throw error;
     });
@@ -257,11 +275,12 @@ export class Bridge {
     await this.expire();
     if (!this.store.data.contextToken || this.store.data.weixinSendError) return;
     for (const job of this.store.data.outbound.filter(j => j.phase !== 'done' && j.message.complete)) {
-      const parts: Array<{ text?: string; attachment?: DotAttachment }> = [
+      const parts: Array<{ text?: string; attachment?: DotAttachment; interactive?: boolean }> = [
         ...splitText(job.message.text, this.config.weixin.maxTextLength).map(text => ({ text })),
-        ...job.message.attachments.map(attachment => ({ attachment }))
+        ...job.message.attachments.map(attachment => ({ attachment })),
+        ...(job.message.interactive ? [{ interactive: true }] : [])
       ];
-      const textCount = parts.length - job.message.attachments.length;
+      const textCount = parts.length - job.message.attachments.length - (job.message.interactive ? 1 : 0);
       if (kind === 'media' && job.part < textCount) continue;
       for (let i = job.part; i < parts.length; i++) {
         if (signal.aborted) return;
@@ -291,6 +310,10 @@ export class Bridge {
             await this.store.update(s => { (s.outbound.find(j => j.id === job.id)!.contentErrors ??= {})[i] = contentError!; });
             item = { type: 1, text_item: { text: `WeChat Dot：附件「${parts[i].attachment!.name}」无法转发。${contentError}\n可在 dot 中查看原文件。` } };
           }
+        } else if (parts[i].interactive) {
+          if (!this.remote) throw new Error('操作页尚未准备完成，请检查更新。');
+          const link = await this.remote.link();
+          item = { type: 1, text_item: { text: `打开操作页：\n${link}\n在里面直接操作 dot。链接失效后，发“打开操作页”即可重新获取。` } };
         } else item = { type: 1, text_item: { text: parts[i].text! } };
         if (signal.aborted) return;
         await this.expire();

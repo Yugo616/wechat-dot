@@ -2,7 +2,7 @@ export interface WeixinAccount { token: string; botId: string; userId: string; b
 export interface DotProfile { id: string; name: string; roomId: string; accountId: string; userId: string; url: string }
 export interface LocalFile { path: string; name: string; mime: string }
 export interface DotAttachment { id: string; name: string; mime: string; url?: string }
-export interface DotMessage { id: string; text: string; createdAt: string; complete: boolean; attachments: DotAttachment[] }
+export interface DotMessage { id: string; text: string; createdAt: string; complete: boolean; attachments: DotAttachment[]; interactive?: { kind: 'card' | 'browser' } }
 export interface WeixinItem {
   type?: number;
   text_item?: { text?: string };
@@ -49,5 +49,6 @@ export interface AppStatus {
   backlogConnection?: string;
   weixinSendError?: string;
   extension?: boolean;
+  remoteActive?: boolean; remoteDetail?: string;
   exitAction?: 'minimize' | 'quit'; exitPrompt?: boolean;
 }

@@ -26,6 +26,8 @@ export class RemotePanel {
   private closing?: Promise<void>;
   private now: () => number;
   private startTunnel: StartTunnel;
+  private retryAt = 0;
+  private failures = 0;
   constructor(private dot: RemoteDot, private config: Config, private directory: string,
     private options: { now?: () => number; startTunnel?: StartTunnel; status?: (text?: string) => void } = {}) {
     this.now = options.now ?? Date.now;
@@ -40,9 +42,21 @@ export class RemotePanel {
     if (this.closing) await this.closing;
     if (this.session && this.isExpired(this.session)) await this.close();
     if (this.session) { this.session.used = this.now(); return this.session.ready!; }
+    if (this.now() < this.retryAt) {
+      const text = `操作页暂时连不上，${Math.ceil((this.retryAt - this.now()) / 1000)} 秒后自动重试。`;
+      this.options.status?.(text); throw new Error(text);
+    }
     const session: Session = { token: randomBytes(32).toString('hex'), born: this.now(), used: this.now(), abort: new AbortController() };
     this.session = session; session.ready = this.open(session);
-    try { return await session.ready; } catch (error) { if (this.session === session) await this.close(); throw error; }
+    try { const link = await session.ready; this.retryAt = 0; this.failures = 0; return link; }
+    catch (error) {
+      if (this.session === session) {
+        await this.close();
+        this.retryAt = this.now() + Math.min(this.config.remote.tunnel.retryDelayMs * 2 ** this.failures++, this.config.remote.tunnel.maxRetryDelayMs);
+        this.options.status?.('操作页暂时连不上，正在自动重试。文字聊天可以继续。');
+      }
+      throw error;
+    }
   }
   private async open(session: Session): Promise<string> {
     const server = session.server = createServer((req, res) => { void this.handle(session, req, res); });
@@ -70,7 +84,7 @@ export class RemotePanel {
   }
   async close(): Promise<void> {
     const session = this.session;
-    if (!session) return this.closing;
+    if (!session) { this.options.status?.(); return this.closing; }
     this.session = undefined; clearInterval(session.timer); session.abort.abort();
     const lease = session.lease; session.lease = undefined;
     const closing = this.closing = (async () => {
@@ -148,7 +162,7 @@ export class RemotePanel {
     const respond = ({ status, value }: Result) => { if (!res.destroyed) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); } };
     try {
       const path = req.url?.split('?')[0];
-      if (req.method === 'GET' && path === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(remotePage.replace('__REMOTE_CONFIG__', JSON.stringify({ pollMs: this.config.remote.pollMs, requestTimeoutMs: this.config.remote.requestTimeoutMs }))); return; }
+      if (req.method === 'GET' && path === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(remotePage.replace('__REMOTE_CONFIG__', JSON.stringify({ pollMs: this.config.remote.pollMs, requestTimeoutMs: this.config.remote.requestTimeoutMs, leaseMs: this.config.dot.remote.leaseMs }))); return; }
       this.authenticate(session, req);
       if (req.method === 'POST' && path === '/api/connect') { respond({ status: 200, value: await this.connect(session, req) }); return; }
       const lease = await this.lease(session, req);

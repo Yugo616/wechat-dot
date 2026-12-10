@@ -30,7 +30,7 @@ const server = createServer(async (req, res) => {
 });
 server.listen(0, '127.0.0.1'); await once(server, 'listening');
 const origin = `http://127.0.0.1:${server.address().port}`;
-config.dot.homeUrl = origin + '/'; config.dot.requestTimeoutMs = 15000; config.remote.pollMs = 250;
+config.dot.homeUrl = origin + '/'; config.dot.requestTimeoutMs = 15000; config.remote.pollMs = 250; config.dot.remote.leaseMs = 4000;
 await buildExtension(resources, config.dot);
 configureRuntime({ userDirectory: data, extensionDirectory: resources, fetch });
 const dot = new DotClient(config.dot);
@@ -62,12 +62,17 @@ try {
   await wait(() => events.some(e => e.kind === 'file' && e.value === 'phone file 中文'), 'phone file failed');
   await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
   await page.screenshot({ path: '/tmp/wechat-dot-remote-phone.png', fullPage: true });
+  await context.setOffline(true);
+  await page.locator('#resume').waitFor({ state: 'visible', timeout: 12000 });
+  await context.setOffline(false); await page.locator('#resume').click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
+  assert.equal(events.filter(e => e.kind === 'choice').length, 1, 'network recovery must not replay input');
   await page.reload(); await page.locator('#resume').waitFor({ state: 'visible' }).catch(() => {});
   if (await page.locator('#resume').isVisible()) await page.locator('#resume').click();
   await page.locator('#screen').waitFor({ state: 'visible' });
   await page.locator('#end').click(); await wait(() => !dot.remoteActive, 'end did not release composer');
   assert.equal(errors.length, 0, errors.join('\n'));
-  console.log(`PASS: ${external ? 'external HTTPS tunnel' : 'loopback'} phone page: actual dedicated Chrome card click, Chinese input, upload, token removal, reload and end. HTML ${Buffer.byteLength(require('../src/remote/page.ts').remotePage)} bytes. Fixtures only.`);
+  console.log(`PASS: ${external ? 'external HTTPS tunnel' : 'loopback'} phone page: actual dedicated Chrome card click, Chinese input, upload, token removal, offline recovery without replay, reload and end. HTML ${Buffer.byteLength(require('../src/remote/page.ts').remotePage)} bytes. Fixtures only.`);
 } finally {
   await phone?.close(); await panel.close(); await dot.dispose(); server.closeAllConnections(); await new Promise(r => server.close(r));
   await rm(data, { recursive: true, force: true, maxRetries: 4 });

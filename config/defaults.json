@@ -76,7 +76,7 @@
         "win32-x64": { "asset": "cloudflared-windows-amd64.exe", "executable": "cloudflared.exe", "sha256": "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba" }
       }
     },
-    "tunnel": { "hostname": "trycloudflare.com", "startupTimeoutMs": 60000, "stopTimeoutMs": 3000, "protocol": "http2" }
+    "tunnel": { "hostname": "trycloudflare.com", "startupTimeoutMs": 60000, "stopTimeoutMs": 3000, "retryDelayMs": 30000, "maxRetryDelayMs": 300000, "protocol": "http2" }
   },
   "storage": { "maxMediaBytes": 26214400, "mediaRetentionHours": 24, "completedHistoryLimit": 2000, "maxBacklogAgeMs": 600000 },
   "updates": { "releaseUrl": "https://github.com/Yugo616/wechat-dot/releases", "feed": { "provider": "github", "owner": "Yugo616", "repo": "wechat-dot" } }

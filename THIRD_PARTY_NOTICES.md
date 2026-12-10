@@ -39,3 +39,5 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 程序使用 Tauri（MIT / Apache-2.0）、Node.js（MIT 及其第三方许可）、electron-updater（MIT）、qrcode（MIT）、silk-wasm（MIT）和 extract-zip（BSD-2-Clause）。安装包内的 `NODE-LICENSE` 和 `THIRD_PARTY_LICENSES.txt` 保留运行环境及依赖的许可；Electron（MIT）仅用于开发测试。ChatGPT 适配代码独立编写，不包含 ChatGPT 客户端源文件。
 
 [Chrome for Testing](https://github.com/GoogleChromeLabs/chrome-for-testing) 在首次使用时从 Google 官方下载，不随本项目源码或安装包分发。其自身许可和第三方声明由浏览器提供。
+
+[cloudflared](https://github.com/cloudflare/cloudflared)（[Apache-2.0](https://github.com/cloudflare/cloudflared/blob/2026.12.0/LICENSE)，Copyright Cloudflare, Inc.）在首次打开微信操作页时从 Cloudflare 官方 Release 下载。本项目未修改该组件；固定版本和各平台 SHA-256 在 `config/defaults.json` 中。

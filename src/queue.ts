@@ -49,9 +49,24 @@ export async function acceptDot(store: StateStore, messages: any[], members: Set
   await store.update(s => {
     const now = Date.now();
     const known = new Set(s.outbound.map(j => j.id));
+    // A card can wait for the user while an earlier response is still generating.
+    // Its notice has its own receipt; it never consumes the final response's ID.
+    for (const raw of messages) {
+      const message = normalizeDotMessage(raw, members);
+      if (!message?.interactive) continue;
+      const previous = s.outbound.find(job => job.id === raw.id);
+      const restored = previous?.restoredAt !== undefined && previous.phase !== 'done' ? previous : undefined;
+      const id = `interaction:${message.id}`, seenAt = s.dotPendingSince?.[raw.id] ?? now;
+      const expired = now - (restored?.restoredAt ?? messageTime(message.createdAt, seenAt)) >= maxAgeMs;
+      if (known.has(id) || previous && !restored || expired) continue;
+      s.outbound.push({ id, phase: 'pending', part: 0, queuedAt: seenAt, ...(restored ? { restoredAt: restored.restoredAt } : {}),
+        message: { id, text: '', attachments: [], complete: true, createdAt: message.createdAt, interactive: message.interactive } });
+      known.add(id);
+    }
     for (const raw of messages) {
       const alreadyKnown = known.has(raw.id);
       const message = normalizeDotMessage(raw, members);
+      if (message && known.has(`interaction:${message.id}`)) delete message.interactive;
       const restored = s.outbound.find(job => job.id === raw.id && job.restoredAt !== undefined && job.phase !== 'done' && !job.message.complete);
       if (restored && message) {
         restored.message = message;
@@ -63,7 +78,7 @@ export async function acceptDot(store: StateStore, messages: any[], members: Set
         (s.dotPendingSince ??= {})[raw.id] = seenAt;
         break;
       }
-      if (message && (expired || message.text || message.attachments.length) && !known.has(message.id)) {
+      if (message && (expired || message.text || message.attachments.length || message.interactive) && !known.has(message.id)) {
         s.outbound.push({ id: message.id, message, phase: expired ? 'done' : 'pending', part: 0, queuedAt: seenAt, ...(expired ? { expired: true } : {}) });
         if (expired) skipped++;
         known.add(message.id);

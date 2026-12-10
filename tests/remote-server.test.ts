@@ -101,3 +101,14 @@ test('closing during startup cannot publish a live link later', async t => {
   await panel.close(); resolve({ url: 'https://fixture.example', close: async () => { closed++; } });
   await rejected; assert.equal(closed, 1);
 });
+
+test('a busy tunnel service is retried at a bounded interval instead of provisioning on every message tick', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'wechat-dot-panel-test-')); t.after(() => rm(root, { recursive: true, force: true }));
+  let now = 1000, attempts = 0;
+  const dot = Object.assign(new EventEmitter(), { beginRemote: async () => {}, endRemote: async () => {}, remoteFrame: async () => ({} as any), remoteInput: async () => {}, remoteUpload: async () => {} });
+  const panel = new RemotePanel(dot, defaults, root, { now: () => now, startTunnel: async () => { attempts++; throw new Error('fixture service unavailable'); } });
+  t.after(() => panel.close());
+  await assert.rejects(panel.link()); await assert.rejects(panel.link()); assert.equal(attempts, 1);
+  now += defaults.remote.tunnel.retryDelayMs + 1;
+  await assert.rejects(panel.link()); assert.equal(attempts, 2);
+});

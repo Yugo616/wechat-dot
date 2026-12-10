@@ -39,6 +39,7 @@ export function tunnelStarter(config: Config['remote'], directory: string, progr
     const consume = (chunk: Buffer) => {
       // Keep startup output in memory only: it contains the temporary public hostname.
       output = (output + chunk.toString()).slice(-16384);
+      if (!ready && /provisioning failed with status 429/.test(output)) { reject(new Error('临时连接服务繁忙，正在自动重试。')); void close(); return; }
       url ??= tunnelAddress(output, config.tunnel.hostname);
       registered ||= output.includes('Registered tunnel connection');
       if (!ready && url && registered && !stopping) { ready = true; clearTimeout(timeout); resolve({ url, close }); }

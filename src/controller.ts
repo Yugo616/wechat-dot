@@ -14,6 +14,7 @@ import { sameDotConnection } from './dot/profile';
 import { Bridge } from './bridge';
 import type { AppStatus, BacklogSelection } from './types';
 import { connectionRetry, problemText } from './status';
+import { RemotePanel } from './remote/server';
 
 export interface DesktopHost {
   appDirectory: string; userDirectory: string; resourcesDirectory: string;
@@ -76,7 +77,9 @@ export async function createController(host: DesktopHost, suppliedConfig?: Confi
     }
     if ((status.dot === 'error' || status.weixin === 'error') && !hadAccessError) show();
   }
-  const bridge = new Bridge(store, weixin, dot, config, publish);
+  const remote = new RemotePanel(dot, config, host.userDirectory, { status: remoteDetail => publish({ remoteDetail }) });
+  const bridge = new Bridge(store, weixin, dot, config, publish, remote);
+  dot.on('remote-active', remoteActive => publish({ remoteActive }));
   dot.on('problem', e => {
     const retry = connectionRetry(e);
     publish(retry && (status.running || status.connecting) ? { dotRetry: retry, problem: undefined } : { problem: retry ? '网络暂时不可用，请稍后重试。' : e.message });
@@ -255,6 +258,7 @@ export async function createController(host: DesktopHost, suppliedConfig?: Confi
         await discover();
       }
       if (name === 'pause') await pause();
+      if (name === 'end-remote') await remote.close();
       if (name === 'received' || name === 'retry') {
         await pause();
         await bridge.resolveUncertain(name === 'retry');

@@ -19,6 +19,9 @@ function render(s: AppStatus) {
   el('detail').classList.toggle('problem', summary.attention);
   el('backlog-area').hidden = !s.skippedMessages;
   el('backlog-note').textContent = s.skippedMessages ? `${s.skippedMessages} 条消息已暂存` : '';
+  el('remote-area').hidden = !s.remoteActive && !s.remoteDetail;
+  el('remote-detail').textContent = s.remoteActive ? '正在手机上操作 dot，结束后继续发送微信问题。' : s.remoteDetail ?? '';
+  el('remote-end').hidden = !s.remoteActive;
   backlog.update(s);
   const recovery = el('recovery-button');
   recovery.hidden = !summary.action;

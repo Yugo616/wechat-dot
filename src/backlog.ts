@@ -13,7 +13,7 @@ export function backlogSnapshot(state: BridgeState): BacklogSnapshot {
       text: job.prepared?.text || job.text || (job.message.item_list ?? []).map(item => item.text_item?.text || item.voice_item?.text || (item.image_item ? '[图片]' : item.file_item ? `[文件] ${item.file_item.file_name ?? ''}` : item.voice_item ? '[语音]' : '')).filter(Boolean).join('\n') || '[附件]',
       timestamp: job.message.create_time_ms || job.queuedAt, partial: false })),
     ...state.outbound.filter(isHeld).map(job => ({ key: `outbound:${job.id}`, direction: 'outbound' as const,
-      text: [job.message.text, ...job.message.attachments.map(file => `[文件] ${file.name}`)].filter(Boolean).join('\n') || '等待 dot 完成回复',
+      text: [job.message.text, ...job.message.attachments.map(file => `[文件] ${file.name}`)].filter(Boolean).join('\n') || (job.message.interactive ? 'dot 操作页' : '等待 dot 完成回复'),
       timestamp: Date.parse(job.message.createdAt) || job.queuedAt, partial: job.part > 0 }))
   ].sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0)) };
 }
@@ -21,6 +21,7 @@ export function backlogSnapshot(state: BridgeState): BacklogSnapshot {
 export function discardHeldContent(job: InboundJob | OutboundJob): void {
   if ('part' in job) {
     job.message = { ...job.message, text: '', attachments: [] };
+    delete job.message.interactive;
     delete job.media; delete job.contentErrors;
   } else if (!job.composing) {
     delete job.message.item_list; delete job.prepared; delete job.text; delete job.lastError;
