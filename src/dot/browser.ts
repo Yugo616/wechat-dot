@@ -10,6 +10,30 @@ import { dotPageAction, pageResult } from './page';
 import { markDedicatedPage, prepareBrowserIdentity } from './identity';
 import { ensureBrowser } from './runtime';
 
+export const windowsCloseBrowserScript = `
+$ErrorActionPreference = 'Stop'
+$browsers = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('--user-data-dir=' + $env:WECHAT_DOT_BROWSER_PROFILE) -and !$_.CommandLine.Contains('--type=') }
+foreach ($browser in $browsers) {
+  $p = Get-Process -Id $browser.ProcessId -ErrorAction SilentlyContinue
+  if (!$p) { continue }
+  try {
+    if ($p.CloseMainWindow()) { [void]$p.WaitForExit(2000) }
+    $p.Refresh()
+    if (!$p.HasExited) {
+      & taskkill /PID $browser.ProcessId /T /F | Out-Null
+      if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $browser.ProcessId -ErrorAction SilentlyContinue)) { throw 'Dedicated browser is still running' }
+    }
+  } catch {
+    if (Get-Process -Id $browser.ProcessId -ErrorAction SilentlyContinue) { throw }
+  } finally { $p.Dispose() }
+}
+exit 0
+`;
+function windowsBrowserEnvironment(directory: string): NodeJS.ProcessEnv {
+  // PowerShell 5 must discover its own modules when launched from PowerShell 7.
+  return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'psmodulepath')), WECHAT_DOT_BROWSER_PROFILE: directory };
+}
+
 // The full browser owns an independent profile, separate from the settings window.
 export class DotBrowser extends EventEmitter {
   private embedded?: BrowserWindow;
@@ -26,7 +50,7 @@ export class DotBrowser extends EventEmitter {
   protected async hasOwnedBrowser(): Promise<boolean> {
     if (process.platform === 'win32') {
       const script = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('--user-data-dir=' + $env:WECHAT_DOT_BROWSER_PROFILE) -and !$_.CommandLine.Contains('--type=') } | Select-Object -ExpandProperty ProcessId`;
-      return new Promise<boolean>(resolve => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, env: { ...process.env, WECHAT_DOT_BROWSER_PROFILE: this.directory } }, (error, stdout) => resolve(!error && Boolean(stdout.trim()))));
+      return new Promise<boolean>(resolve => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, env: windowsBrowserEnvironment(this.directory) }, (error, stdout) => resolve(!error && Boolean(stdout.trim()))));
     }
     try {
       const lock = await readlink(join(this.directory, 'SingletonLock'));
@@ -37,8 +61,7 @@ export class DotBrowser extends EventEmitter {
   }
   protected async stopManualBrowser(): Promise<void> {
     if (process.platform === 'win32') {
-      const script = `$browsers = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('--user-data-dir=' + $env:WECHAT_DOT_BROWSER_PROFILE) -and !$_.CommandLine.Contains('--type=') }; foreach ($browser in $browsers) { $p = Get-Process -Id $browser.ProcessId -ErrorAction SilentlyContinue; if ($p) { $closed = $p.CloseMainWindow(); if ($closed) { [void]$p.WaitForExit(2000) }; if (!$p.HasExited) { & taskkill /PID $browser.ProcessId /T /F | Out-Null } } }`;
-      await new Promise<void>((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, env: { ...process.env, WECHAT_DOT_BROWSER_PROFILE: this.directory } }, error => error ? reject(new Error('请关闭 WeChat Dot 的专用浏览器窗口，再点登录完成。')) : resolve()));
+      await new Promise<void>((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', windowsCloseBrowserScript], { windowsHide: true, env: windowsBrowserEnvironment(this.directory) }, error => error ? reject(new Error('请关闭 WeChat Dot 的专用浏览器窗口，再点登录完成。', { cause: error })) : resolve()));
       return;
     }
     try {
