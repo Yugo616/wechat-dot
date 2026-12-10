@@ -16,6 +16,7 @@ export async function loadConfig(appDirectory: string, userDirectory: string): P
   return {
     desktop: { ...base.desktop, ...custom.desktop },
     weixin: { ...base.weixin, ...custom.weixin }, dot,
+    remote: { ...base.remote, ...custom.remote, runtime: { ...base.remote.runtime, ...custom.remote?.runtime }, tunnel: { ...base.remote.tunnel, ...custom.remote?.tunnel } },
     storage, updates: { ...base.updates, ...custom.updates }
   };
 }

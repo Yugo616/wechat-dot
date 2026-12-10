@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
+import { chromium } from 'playwright-core';
+import { buildExtension } from '../scripts/extension.mjs';
+
+const require = createRequire(import.meta.url);
+const { DotClient } = require('../src/dot/client.ts');
+const { RemotePanel } = require('../src/remote/server.ts');
+const { configureRuntime } = require('../src/runtime.ts');
+const data = await mkdtemp(join(tmpdir(), 'wechat-dot-remote-ui-'));
+const resources = join(data, 'resources'); await mkdir(resources);
+if (process.env.WECHAT_DOT_BROWSER_RUNTIME) await symlink(resolve(process.env.WECHAT_DOT_BROWSER_RUNTIME), join(data, 'Browser Runtime'), process.platform === 'win32' ? 'junction' : 'dir');
+const config = JSON.parse(await readFile('config/defaults.json', 'utf8'));
+const events = []; let loads = 0;
+const server = createServer(async (req, res) => {
+  if (req.url === '/api/auth/session') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ user: { id: 'fixture-owner' } })); }
+  if (req.url === '/event') { const parts = []; for await (const part of req) parts.push(part); events.push(JSON.parse(Buffer.concat(parts))); return res.end('{}'); }
+  if (req.url === '/seen') { loads++; return res.end('{}'); }
+  res.setHeader('Content-Type', 'text/html');
+  res.end(`<!doctype html><meta charset="utf-8"><title>dot · 测试卡片</title><style>body{font:18px system-ui;background:#f9f8f4;color:#252823;padding:20px}button,textarea,input{position:absolute;left:30px;box-sizing:border-box;width:260px}h2{margin:0}button{top:100px;height:50px;border:1px solid #bac9be;border-radius:8px;background:#e1eee5}textarea{top:170px;height:70px}input{top:270px}p{margin-top:320px}</style>
+  <h2>选择这次旅行的目的地</h2><button onclick="report({kind:'choice',trusted:event.isTrusted})">香港</button>
+  <textarea id="prompt-textarea" placeholder="其他要求" oninput="report({kind:'text',value:this.value})"></textarea>
+  <input type="file" onchange="this.files[0].text().then(value=>report({kind:'file',value}))"><p>这是本地测试页面，不包含任何真实账号。</p>
+  <script>function report(value){return fetch('/event',{method:'POST',body:JSON.stringify(value)})}fetch('/seen')</script>`);
+});
+server.listen(0, '127.0.0.1'); await once(server, 'listening');
+const origin = `http://127.0.0.1:${server.address().port}`;
+config.dot.homeUrl = origin + '/'; config.dot.requestTimeoutMs = 15000; config.remote.pollMs = 250;
+await buildExtension(resources, config.dot);
+configureRuntime({ userDirectory: data, extensionDirectory: resources, fetch });
+const dot = new DotClient(config.dot);
+const external = process.env.WECHAT_DOT_TEST_TUNNEL === '1';
+const panel = new RemotePanel(dot, config, data, external ? {} : { startTunnel: async url => ({ url, close: async () => {} }) });
+const wait = async (check, label, ms = 15000) => { const deadline = Date.now() + ms; while (!await check()) { if (Date.now() > deadline) throw new Error(label); await new Promise(r => setTimeout(r, 100)); } };
+let phone;
+try {
+  await dot.open(false); await wait(() => loads > 0, 'fixture did not load');
+  dot.profile = { id: 'fixture-dot', name: '测试 dot', roomId: 'fixture-room', accountId: '', userId: 'fixture-owner', url: origin + '/' };
+  const link = await panel.link();
+  const target = config.dot.runtime.platforms[`${process.platform}-${process.arch}`];
+  phone = await chromium.launch({ executablePath: join(data, 'Browser Runtime', `${target.platform}-${config.dot.runtime.version}`, target.executable), headless: true });
+  const context = await phone.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const page = await context.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await wait(async () => { try { return (await fetch(new URL(link).origin)).ok; } catch { return false; } }, 'external page did not become reachable', 30000);
+  await page.goto(link); await page.locator('#screen').waitFor({ state: 'visible', timeout: 30000 });
+  assert.equal(new URL(page.url()).hash, '', 'phone does not retain the access token in visible URL');
+  const click = async (x, y) => {
+    await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
+    const frame = await dot.remoteFrame(), box = await page.locator('#screen').boundingBox();
+    await page.touchscreen.tap(box.x + x / frame.width * box.width, box.y + y / frame.height * box.height);
+  };
+  await click(130, 125); await wait(() => events.some(e => e.kind === 'choice' && e.trusted), 'phone choice did not reach original card');
+  await click(130, 200); await page.locator('#text').fill('中文输入，保留原卡片'); await page.locator('#send').click();
+  await wait(() => events.some(e => e.kind === 'text' && e.value === '中文输入，保留原卡片'), 'phone text failed');
+  await click(100, 280); await page.locator('#file').waitFor({ state: 'visible' });
+  const file = join(data, 'phone.txt'); await writeFile(file, 'phone file 中文'); await page.locator('#file').setInputFiles(file);
+  await wait(() => events.some(e => e.kind === 'file' && e.value === 'phone file 中文'), 'phone file failed');
+  await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
+  await page.screenshot({ path: '/tmp/wechat-dot-remote-phone.png', fullPage: true });
+  await page.reload(); await page.locator('#resume').waitFor({ state: 'visible' }).catch(() => {});
+  if (await page.locator('#resume').isVisible()) await page.locator('#resume').click();
+  await page.locator('#screen').waitFor({ state: 'visible' });
+  await page.locator('#end').click(); await wait(() => !dot.remoteActive, 'end did not release composer');
+  assert.equal(errors.length, 0, errors.join('\n'));
+  console.log(`PASS: ${external ? 'external HTTPS tunnel' : 'loopback'} phone page: actual dedicated Chrome card click, Chinese input, upload, token removal, reload and end. HTML ${Buffer.byteLength(require('../src/remote/page.ts').remotePage)} bytes. Fixtures only.`);
+} finally {
+  await phone?.close(); await panel.close(); await dot.dispose(); server.closeAllConnections(); await new Promise(r => server.close(r));
+  await rm(data, { recursive: true, force: true, maxRetries: 4 });
+}

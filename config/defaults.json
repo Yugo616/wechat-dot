@@ -64,6 +64,20 @@
     "draftAttachmentSelectors": ["input[type='file']", "[data-testid*='attachment']", "img[src^='blob:']", "button[aria-label*='Remove']", "button[aria-label*='移除']", "button[aria-label*='删除']", "button[aria-label*='取消上传']"],
     "sendSelectors": ["[data-testid='send-button']", "button[aria-label='Send message']", "button[aria-label='发送消息']", "button[aria-label='Send']", "button[aria-label='发送']", "button[aria-label='傳送']"]
   },
+  "remote": {
+    "idleMs": 900000, "maxAgeMs": 3600000, "pollMs": 750, "sweepMs": 1000,
+    "requestTimeoutMs": 30000, "maxInputBytes": 65536,
+    "runtime": {
+      "version": "2026.12.0", "baseUrl": "https://github.com/cloudflare/cloudflared/releases/download",
+      "downloadTimeoutMs": 300000, "setupTimeoutMs": 30000, "maxDownloadBytes": 83886080,
+      "platforms": {
+        "darwin-arm64": { "asset": "cloudflared-darwin-arm64.tgz", "executable": "cloudflared", "sha256": "898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60" },
+        "darwin-x64": { "asset": "cloudflared-darwin-amd64.tgz", "executable": "cloudflared", "sha256": "09d1bf18ac1659e14d008e4111be2e312b0227173ace39f96219c8e1fa3bf5a7" },
+        "win32-x64": { "asset": "cloudflared-windows-amd64.exe", "executable": "cloudflared.exe", "sha256": "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba" }
+      }
+    },
+    "tunnel": { "hostname": "trycloudflare.com", "startupTimeoutMs": 60000, "stopTimeoutMs": 3000, "protocol": "http2" }
+  },
   "storage": { "maxMediaBytes": 26214400, "mediaRetentionHours": 24, "completedHistoryLimit": 2000, "maxBacklogAgeMs": 600000 },
   "updates": { "releaseUrl": "https://github.com/Yugo616/wechat-dot/releases", "feed": { "provider": "github", "owner": "Yugo616", "repo": "wechat-dot" } }
 }
