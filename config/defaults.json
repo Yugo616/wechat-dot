@@ -65,7 +65,7 @@
     "sendSelectors": ["[data-testid='send-button']", "button[aria-label='Send message']", "button[aria-label='发送消息']", "button[aria-label='Send']", "button[aria-label='发送']", "button[aria-label='傳送']"]
   },
   "remote": {
-    "idleMs": 900000, "maxAgeMs": 3600000, "pollMs": 750, "sweepMs": 1000,
+    "idleMs": 900000, "maxAgeMs": 3600000, "transportIdleMs": 3600000, "pollMs": 750, "sweepMs": 1000,
     "requestTimeoutMs": 30000, "maxInputBytes": 65536,
     "runtime": {
       "version": "2026.12.0", "baseUrl": "https://github.com/cloudflare/cloudflared/releases/download",

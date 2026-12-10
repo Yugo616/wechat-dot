@@ -117,7 +117,26 @@ test('a released page can revoke its link without taking control again', async t
   const f = await fixture(t), first = (await f.connect()).body;
   await f.call('/api/release', {}, { 'X-Remote-Lease': first.lease });
   assert.equal((await f.call('/api/close', {})).status, 200);
-  await new Promise(r => setTimeout(r, 10)); assert.equal(f.stats().tunnelClosed, 1); assert.equal(f.stats().starts, 1);
+  await new Promise(r => setTimeout(r, 10)); assert.equal(f.stats().tunnelClosed, 0); assert.equal(f.stats().starts, 1);
+  assert.equal((await f.call('/api/connect', {})).status, 410);
+  const next = new URL(await f.panel.link());
+  assert.equal(next.origin, f.base); assert.notEqual(next.hash.slice(1), f.token);
+  assert.equal((await f.call('/api/connect', {})).status, 401, 'old token cannot control a later session');
+  const response = await fetch(next.origin + '/api/connect', { method: 'POST', headers: { Authorization: 'Bearer ' + next.hash.slice(1), 'X-Remote-Client': 'phone-a' }, body: '{}' });
+  assert.equal(response.status, 200); assert.equal(f.stats().starts, 2);
+  await f.panel.close(); assert.equal(f.stats().tunnelClosed, 1);
+});
+
+test('expired links get a fresh token on the same transport and unused transport eventually closes', async t => {
+  const f = await fixture(t);
+  f.advance(f.config.remote.idleMs + 1);
+  const next = new URL(await f.panel.link());
+  assert.equal(next.origin, f.base); assert.notEqual(next.hash.slice(1), f.token);
+  assert.equal((await f.call('/api/connect', {})).status, 401);
+  f.advance(3600001);
+  await new Promise(r => setTimeout(r, f.config.remote.sweepMs + 20));
+  assert.equal(f.stats().tunnelClosed, 1);
+  await assert.rejects(fetch(f.base));
 });
 
 test('a valid slow upload retains control while its body is still arriving', async t => {

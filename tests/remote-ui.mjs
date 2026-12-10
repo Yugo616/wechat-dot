@@ -82,7 +82,7 @@ try {
   await page.locator('#resume').waitFor({ state: 'visible' });
   await page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
   await page.locator('#end').click(); await wait(() => !dot.remoteActive, 'end did not release composer');
-  await new Promise(r => setTimeout(r, 20)); await assert.rejects(fetch(new URL(link).origin), 'ending a paused page revokes its server');
+  await new Promise(r => setTimeout(r, 20)); assert.equal((await fetch(new URL(link).origin + '/api/connect', { method: 'POST', headers: { Authorization: 'Bearer ' + new URL(link).hash.slice(1) }, body: '{}' })).status, 410, 'ending a paused page revokes its token');
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log(`PASS: ${external ? 'external HTTPS tunnel' : 'loopback'} phone page: actual dedicated Chrome card click, Chinese input, upload, token removal, offline recovery without replay, reload and end. HTML ${Buffer.byteLength(require('../src/remote/page.ts').remotePage)} bytes. Fixtures only.`);
 } finally {
