@@ -1,5 +1,6 @@
 import { DotBrowser } from './browser';
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Config } from '../config';
@@ -23,13 +24,15 @@ export class DotClient extends EventEmitter {
   private prefix: string;
   private opening?: Promise<void>;
   private pageTask?: Promise<unknown>;
-  private remoteSession?: { browser: DotBrowser; profile: DotProfile; ready?: Promise<void> };
+  private remoteBinding?: { id: string; browser: DotBrowser; profile: DotProfile };
+  private remoteSession?: { id: string; browser: DotBrowser; profile: DotProfile; ready?: Promise<void> };
+  private remoteClosing?: Promise<void>;
   private posts = new Map<string, { requestId: string; text: string }>();
   private pending?: { text: string; fileIds: string[]; resolve: (id: string) => void; reject: (e: Error) => void; onRequest: (id: string) => Promise<void> };
   private uploading?: { requests: Set<string>; ids: string[]; expected: number; resolve: (ids: string[]) => void; reject: (error: Error) => void };
   constructor(readonly config: Config['dot']) { super(); this.prefix = config.apiPrefixes[0]; }
   get isOpening(): boolean { return Boolean(this.opening); }
-  get remoteActive(): boolean { return Boolean(this.remoteSession); }
+  get remoteActive(): boolean { return Boolean(this.remoteSession || this.remoteClosing); }
   private createBrowser(): DotBrowser { return this.config.browser === 'embedded' ? new DotBrowser(this.config) : new ExtensionBrowser(this.config); }
 
   async login(): Promise<boolean> {
@@ -87,7 +90,8 @@ export class DotClient extends EventEmitter {
   }
 
   private async observe(method: string, p: any): Promise<void> {
-    if (method === 'Remote.closed') { await this.endRemote(p.reason ?? 'closed'); return; }
+    if (method === 'Remote.closed') { if (p.sessionId && p.sessionId === this.remoteSession?.id) await this.endRemote(p.reason ?? 'closed'); return; }
+    if (method === 'Remote.bindingClosed') { if (p.bindingId === this.remoteBinding?.id) await this.endRemote(p.reason ?? 'closed'); return; }
     if (method === 'Network.requestWillBeSent') {
       const request = p.request, url = new URL(request.url);
       if (url.origin !== new URL(this.config.homeUrl).origin) return;
@@ -95,7 +99,7 @@ export class DotClient extends EventEmitter {
       if (!prefix) return;
       this.prefix = prefix;
       for (const [key, value] of Object.entries(request.headers)) {
-        if (key.toLowerCase() === 'chatgpt-account-id' && this.remoteSession?.profile.accountId && value !== this.remoteSession.profile.accountId) void this.endRemote();
+        if (key.toLowerCase() === 'chatgpt-account-id' && this.remoteBinding?.profile.accountId && value !== this.remoteBinding.profile.accountId) await this.endRemote('identity');
         if (['authorization', 'chatgpt-account-id'].includes(key.toLowerCase())) this.headers[key.toLowerCase()] = String(value);
       }
       if (request.method === 'POST' && this.uploading && url.pathname === this.prefix + this.path(this.config.filesPath).replace(/\/$/, '')) this.uploading.requests.add(p.requestId);
@@ -291,25 +295,61 @@ export class DotClient extends EventEmitter {
     return task.finally(() => { if (this.pageTask === task) this.pageTask = undefined; });
   }
   async beginRemote(): Promise<void> {
+    if (this.remoteClosing) await this.remoteClosing;
     if (this.remoteSession) return this.remoteSession.ready;
     if (!this.window || !this.profile || this.window.manualLogin) throw new Error('请先连接自己的 dot。');
-    const session = this.remoteSession = { browser: this.window, profile: { ...this.profile }, ready: undefined as Promise<void> | undefined };
+    const session = this.remoteSession = { id: randomUUID(), browser: this.window, profile: { ...this.profile }, ready: undefined as Promise<void> | undefined };
     session.ready = (async () => {
       await this.pageTask?.catch(() => {});
+      this.checkRemoteSession(session);
+      const binding = await this.ensureRemoteBinding();
+      this.checkRemoteSession(session);
       await this.checkRemoteIdentity(session);
-      await session.browser.remote('start');
+      await session.browser.remote('start', { bindingId: binding.id, sessionId: session.id, url: session.profile.url });
       this.checkRemoteSession(session);
       this.emit('remote-active', true);
     })().catch(async error => { if (this.remoteSession === session) await this.endRemote(); throw error; });
     return session.ready;
   }
   async endRemote(reason = 'closed'): Promise<void> {
-    const session = this.remoteSession;
-    if (!session) return;
+    const session = this.remoteSession, previous = this.remoteClosing;
+    const binding = reason === 'released' || reason === 'idle' ? undefined : this.remoteBinding;
+    if (!session && !binding) return previous;
     this.remoteSession = undefined;
-    this.emit('remote-active', false);
+    if (binding) this.remoteBinding = undefined;
+    const closing = this.remoteClosing = (async () => {
+      await previous;
+      if (session) await session.browser.remote('stop', { bindingId: (binding ?? this.remoteBinding)?.id, sessionId: session.id }).catch(() => {});
+      if (binding) await binding.browser.remote('unbind', { bindingId: binding.id }).catch(() => {});
+    })();
     this.emit('remote-ended', reason);
-    await session.browser.remote('stop').catch(() => {});
+    try { await closing; }
+    finally { if (this.remoteClosing === closing) { this.remoteClosing = undefined; if (!this.remoteSession) this.emit('remote-active', false); } }
+  }
+  bindRemoteLink(): Promise<void> {
+    return this.writePage(async () => { await this.ensureRemoteBinding(); });
+  }
+  private async ensureRemoteBinding(): Promise<NonNullable<DotClient['remoteBinding']>> {
+    if (!this.window || !this.profile || this.window.manualLogin) throw new Error('请先连接自己的 dot。');
+    const creating = !this.remoteBinding;
+    const binding = this.remoteBinding ??= { id: randomUUID(), browser: this.window, profile: { ...this.profile } };
+    this.checkRemoteBinding(binding);
+    try {
+      await binding.browser.remote(creating ? 'bind' : 'check-binding', { bindingId: binding.id });
+      this.checkRemoteBinding(binding);
+      await this.verifyRemoteIdentity(binding);
+      return binding;
+    } catch (error) { if (this.remoteBinding === binding) await this.endRemote(); throw error; }
+  }
+  private checkRemoteBinding(binding: NonNullable<DotClient['remoteBinding']>): void {
+    if (this.remoteBinding !== binding || this.window !== binding.browser || !this.profile || !sameDotConnection(this.profile, binding.profile)) throw new Error('dot 连接已变化，请重新打开操作页。');
+  }
+  private async verifyRemoteIdentity(binding: NonNullable<DotClient['remoteBinding']>): Promise<void> {
+    this.checkRemoteBinding(binding);
+    const result = await binding.browser.run('request', { url: this.config.sessionPath, timeoutMs: this.config.requestTimeoutMs });
+    const login = this.json(result); this.checkRemoteBinding(binding);
+    const account = login.account?.id ?? this.headers['chatgpt-account-id'];
+    if (!login.user?.id || login.user.id !== binding.profile.userId || account && binding.profile.accountId && account !== binding.profile.accountId) throw new Error('ChatGPT 账号已切换，请重新连接 dot。');
   }
   private checkRemoteSession(session: NonNullable<DotClient['remoteSession']>): void {
     if (this.remoteSession !== session || this.window !== session.browser || !this.profile || !sameDotConnection(this.profile, session.profile)) throw new Error('dot 连接已变化，请重新打开操作页。');
@@ -317,10 +357,9 @@ export class DotClient extends EventEmitter {
   private async checkRemoteIdentity(session: NonNullable<DotClient['remoteSession']>): Promise<void> {
     try {
       this.checkRemoteSession(session);
-      const result = await session.browser.run('request', { url: this.config.sessionPath, timeoutMs: this.config.requestTimeoutMs });
-      const login = this.json(result);
+      if (!this.remoteBinding) throw new Error('操作页已结束。');
+      await this.verifyRemoteIdentity(this.remoteBinding);
       this.checkRemoteSession(session);
-      if (!login.user?.id || login.user.id !== session.profile.userId || login.account?.id && session.profile.accountId && login.account.id !== session.profile.accountId) throw new Error('ChatGPT 账号已切换，请重新连接 dot。');
     } catch (error) { if (this.remoteSession === session) await this.endRemote(); throw error; }
   }
   private async remoteOperation<T>(operation: string, args: object = {}): Promise<T> {
@@ -329,7 +368,7 @@ export class DotClient extends EventEmitter {
     await session.ready;
     await this.checkRemoteIdentity(session);
     try {
-      const result = await session.browser.remote(operation, args);
+      const result = await session.browser.remote(operation, { ...args, bindingId: this.remoteBinding!.id, sessionId: session.id });
       this.checkRemoteSession(session);
       return result;
     } catch (error) { if (this.remoteSession === session && this.window !== session.browser) await this.endRemote(); throw error; }
@@ -337,4 +376,5 @@ export class DotClient extends EventEmitter {
   remoteFrame(): Promise<RemoteFrame> { return this.remoteOperation('frame'); }
   remoteInput(input: RemoteInput): Promise<void> { return this.remoteOperation('input', { input }); }
   remoteUpload(files: string[]): Promise<void> { return this.remoteOperation('upload', { files }); }
+  prepareRemoteUpload(): Promise<void> { return this.remoteOperation('upload-ready'); }
 }

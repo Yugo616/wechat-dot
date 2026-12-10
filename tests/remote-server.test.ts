@@ -11,7 +11,7 @@ async function fixture(t: any) {
   const root = await mkdtemp(join(tmpdir(), 'wechat-dot-panel-test-'));
   let now = 1000, starts = 0, stops = 0, tunnelClosed = 0;
   const inputs: any[] = [], uploads: string[][] = [];
-  const dot = Object.assign(new EventEmitter(), {
+  const dot = Object.assign(new EventEmitter(), { bindRemoteLink: async () => {}, prepareRemoteUpload: async () => {},
     beginRemote: async () => { starts++; }, endRemote: async () => { stops++; },
     remoteFrame: async () => ({ image: 'jpeg', width: 800, height: 600, tabId: 1, tabs: [{ id: 1, title: 'dot' }] }),
     remoteInput: async (input: any) => { inputs.push(input); }, remoteUpload: async (files: string[]) => { uploads.push(files); }
@@ -94,7 +94,7 @@ test('uploads enforce byte limits and store only server-generated paths', async 
 test('closing during startup cannot publish a live link later', async t => {
   const root = await mkdtemp(join(tmpdir(), 'wechat-dot-panel-test-')); t.after(() => rm(root, { recursive: true, force: true }));
   let resolve!: (value: any) => void, closed = 0;
-  const dot = Object.assign(new EventEmitter(), { beginRemote: async () => {}, endRemote: async () => {}, remoteFrame: async () => ({} as any), remoteInput: async () => {}, remoteUpload: async () => {} });
+  const dot = Object.assign(new EventEmitter(), { bindRemoteLink: async () => {}, prepareRemoteUpload: async () => {}, beginRemote: async () => {}, endRemote: async () => {}, remoteFrame: async () => ({} as any), remoteInput: async () => {}, remoteUpload: async () => {} });
   const panel = new RemotePanel(dot, defaults, root, { startTunnel: () => new Promise(r => { resolve = r; }) });
   const pending = panel.link(); const rejected = assert.rejects(pending, /关闭|结束/);
   while (!resolve) await new Promise(r => setImmediate(r));
@@ -105,10 +105,26 @@ test('closing during startup cannot publish a live link later', async t => {
 test('a busy tunnel service is retried at a bounded interval instead of provisioning on every message tick', async t => {
   const root = await mkdtemp(join(tmpdir(), 'wechat-dot-panel-test-')); t.after(() => rm(root, { recursive: true, force: true }));
   let now = 1000, attempts = 0;
-  const dot = Object.assign(new EventEmitter(), { beginRemote: async () => {}, endRemote: async () => {}, remoteFrame: async () => ({} as any), remoteInput: async () => {}, remoteUpload: async () => {} });
+  const dot = Object.assign(new EventEmitter(), { bindRemoteLink: async () => {}, prepareRemoteUpload: async () => {}, beginRemote: async () => {}, endRemote: async () => {}, remoteFrame: async () => ({} as any), remoteInput: async () => {}, remoteUpload: async () => {} });
   const panel = new RemotePanel(dot, defaults, root, { now: () => now, startTunnel: async () => { attempts++; throw new Error('fixture service unavailable'); } });
   t.after(() => panel.close());
   await assert.rejects(panel.link()); await assert.rejects(panel.link()); assert.equal(attempts, 1);
   now += defaults.remote.tunnel.retryDelayMs + 1;
   await assert.rejects(panel.link()); assert.equal(attempts, 2);
+});
+
+test('a released page can revoke its link without taking control again', async t => {
+  const f = await fixture(t), first = (await f.connect()).body;
+  await f.call('/api/release', {}, { 'X-Remote-Lease': first.lease });
+  assert.equal((await f.call('/api/close', {})).status, 200);
+  await new Promise(r => setTimeout(r, 10)); assert.equal(f.stats().tunnelClosed, 1); assert.equal(f.stats().starts, 1);
+});
+
+test('a valid slow upload retains control while its body is still arriving', async t => {
+  const f = await fixture(t), { body } = await f.connect(); let finish!: () => void;
+  const stream = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('he')); finish = () => { controller.enqueue(new TextEncoder().encode('llo')); controller.close(); }; } });
+  const uploading = fetch(f.base + '/api/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + f.token, 'X-Remote-Client': 'phone-a', 'X-Remote-Lease': body.lease, 'X-Remote-Sequence': '1' }, body: stream, duplex: 'half' } as any);
+  await new Promise(r => setTimeout(r, 20)); f.advance(f.config.dot.remote.leaseMs + 1);
+  assert.equal((await f.call('/api/frame', undefined, { 'X-Remote-Lease': body.lease })).status, 200);
+  finish(); assert.equal((await uploading).status, 200); assert.equal(f.uploads.length, 1);
 });

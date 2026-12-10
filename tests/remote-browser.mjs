@@ -37,33 +37,34 @@ const config = { ...defaults.dot, homeUrl: base + '/', requestTimeoutMs: 15000, 
 await buildExtension(resources, config);
 configureRuntime({ userDirectory: data, extensionDirectory: resources, fetch });
 const browser = new ExtensionBrowser(config);
+const remote = (operation, args = {}) => browser.remote(operation, { bindingId: "fixture-link", sessionId: "fixture-control", url: config.homeUrl, ...args });
 const wait = async (check, label) => { const end = Date.now() + 10000; while (!check()) { if (Date.now() > end) throw new Error(label); await new Promise(r => setTimeout(r, 50)); } };
 let frame;
-const click = (x, y) => browser.remote('input', { input: { kind: 'click', tabId: frame.tabId, x: x / frame.width, y: y / frame.height } });
+const click = (x, y) => remote('input', { input: { kind: 'click', tabId: frame.tabId, x: x / frame.width, y: y / frame.height } });
 try {
   await browser.open(false); await wait(() => loads > 0, 'fixture page did not load');
-  await browser.remote('start'); frame = await browser.remote('frame');
+  await remote('bind'); await remote('start'); frame = await remote('frame');
   assert.ok(frame.image.startsWith('/9j/')); assert.ok(frame.width > 0 && frame.height > 0);
   await click(100, 60); await wait(() => events.some(e => e.kind === 'click'), 'trusted click did not reach the page');
   const pressed = events.find(e => e.kind === 'click'); assert.equal(pressed.trusted, true); assert.equal(pressed.webdriver, false);
-  await click(100, 130); await browser.remote('input', { input: { kind: 'text', text: '中文 remote input' } });
+  await click(100, 130); await remote('input', { input: { kind: 'text', text: '中文 remote input' } });
   await wait(() => events.some(e => e.kind === 'input' && e.value === '中文 remote input'), 'Chinese input failed');
-  await click(80, 200); frame = await browser.remote('frame'); assert.equal(frame.fileChooser.multiple, false);
+  await click(80, 200); frame = await remote('frame'); assert.equal(frame.fileChooser.multiple, false);
   const file = join(data, 'upload.txt'); await writeFile(file, 'remote upload 中文');
-  await browser.remote('upload', { files: [file] }); await wait(() => events.some(e => e.kind === 'file' && e.value === 'remote upload 中文'), 'file selection failed');
-  await browser.remote('input', { input: { kind: 'drag', x: 30 / frame.width, y: 270 / frame.height, toX: 190 / frame.width, toY: 270 / frame.height } });
+  await remote('upload', { files: [file] }); await wait(() => events.some(e => e.kind === 'file' && e.value === 'remote upload 中文'), 'file selection failed');
+  await remote('input', { input: { kind: 'drag', x: 30 / frame.width, y: 270 / frame.height, toX: 190 / frame.width, toY: 270 / frame.height } });
   await wait(() => events.some(e => e.kind === 'drag' && Number(e.value) > 50), 'drag failed');
   await click(100, 340); await wait(() => events.some(e => e.kind === 'iframe' && e.trusted), 'iframe click failed');
-  await browser.remote('input', { input: { kind: 'scroll', x: 0.8, y: 0.7, deltaX: 0, deltaY: 500 } });
+  await remote('input', { input: { kind: 'scroll', x: 0.8, y: 0.7, deltaX: 0, deltaY: 500 } });
   await wait(() => events.some(e => e.kind === 'scroll' && e.value > 0), 'scroll failed');
-  await browser.remote('input', { input: { kind: 'scroll', x: 0.8, y: 0.7, deltaX: 0, deltaY: -500 } });
+  await remote('input', { input: { kind: 'scroll', x: 0.8, y: 0.7, deltaX: 0, deltaY: -500 } });
   await wait(() => events.at(-1)?.kind === 'scroll' && events.at(-1)?.value === 0, 'scroll reset failed');
   await click(100, 420);
-  for (let i = 0; i < 30; i++) { frame = await browser.remote('frame'); if (frame.tabs.length > 1) break; await new Promise(r => setTimeout(r, 100)); }
+  for (let i = 0; i < 30; i++) { frame = await remote('frame'); if (frame.tabs.length > 1) break; await new Promise(r => setTimeout(r, 100)); }
   assert.equal(frame.tabs.length, 2); const child = frame.tabs.find(t => t.id !== frame.tabId);
-  await browser.remote('input', { input: { kind: 'select-tab', tabId: child.id } });
-  assert.equal((await browser.remote('frame')).tabId, child.id);
-  await browser.remote('stop'); await assert.rejects(browser.remote('frame'), /结束/);
+  await remote('input', { input: { kind: 'select-tab', tabId: child.id } });
+  assert.equal((await remote('frame')).tabId, child.id);
+  await remote('stop'); await assert.rejects(remote('frame'), /结束/);
   assert.equal(new URL(await browser.url()).origin, base, 'original dot connection remains usable');
   console.log('PASS: real dedicated Chrome: JPEG frames, trusted clicks, webdriver false, Chinese text, file upload, drag, cross-origin iframe, scroll, child tab, stop and original connection reuse. Local fixtures only.');
 } finally { await browser.dispose(); server.closeAllConnections(); await new Promise(r => server.close(r)); await rm(data, { recursive: true, force: true, maxRetries: 4 }); }

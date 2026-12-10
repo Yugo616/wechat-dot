@@ -1,7 +1,7 @@
 import type { RemoteFrame, RemoteInput } from '../remote/types';
 
 type Target = { tabId: number; sessionId?: string };
-type Options = { homeUrl: string; leaseMs: number; imageQuality: number };
+type Options = { homeUrl: string; leaseMs: number; imageQuality: number; uploadTimeoutMs?: number };
 const keys: Record<string, [string, number]> = {
   Enter: ['Enter', 13], Backspace: ['Backspace', 8], Tab: ['Tab', 9], Escape: ['Escape', 27],
   ArrowLeft: ['ArrowLeft', 37], ArrowUp: ['ArrowUp', 38], ArrowRight: ['ArrowRight', 39], ArrowDown: ['ArrowDown', 40],
@@ -19,8 +19,10 @@ export class RemoteBrowserControl {
   private chooser?: { target: Target; backendNodeId: number; multiple: boolean };
   private dialog?: { target: Target; type: string; message: string; defaultPrompt?: string };
   private serial: Promise<unknown> = Promise.resolve();
+  private sessionId?: string;
+  private uploadUntil = 0;
 
-  constructor(private api: Pick<typeof chrome, 'tabs' | 'debugger'>, private options: Options, private ended: (reason: string) => void = () => {}) {
+  constructor(private api: Pick<typeof chrome, 'tabs' | 'debugger'>, private options: Options, private ended: (reason: string, sessionId?: string) => void = () => {}) {
     api.tabs.onCreated.addListener(tab => {
       if (this.root !== undefined && tab.id !== undefined && tab.openerTabId !== undefined && this.allowed.has(tab.openerTabId)) this.allowed.add(tab.id);
     });
@@ -42,6 +44,7 @@ export class RemoteBrowserControl {
         void this.enable({ tabId: target.tabId, sessionId: value.sessionId }, generation).catch(() => {});
       } else if (method === 'Page.fileChooserOpened' && Number.isSafeInteger(value?.backendNodeId)) {
         this.chooser = { target: source, backendNodeId: value.backendNodeId, multiple: value.mode === 'selectMultiple' };
+        this.uploadUntil = Date.now() + (this.options.uploadTimeoutMs ?? this.options.leaseMs); this.touch();
       } else if (method === 'Page.javascriptDialogOpening') {
         this.dialog = { target: source, type: value.type, message: value.message, defaultPrompt: value.defaultPrompt };
       } else if (method === 'Page.javascriptDialogClosed') this.dialog = undefined;
@@ -56,7 +59,7 @@ export class RemoteBrowserControl {
   }
   private touch(): void {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { void this.stop('idle'); }, this.options.leaseMs);
+    this.timer = setTimeout(() => { void this.stop('idle'); }, Math.max(this.options.leaseMs, this.uploadUntil - Date.now()));
   }
   private async command(target: Target, method: string, params: Record<string, unknown> = {}, generation = this.generation): Promise<any> {
     this.alive(generation);
@@ -91,13 +94,13 @@ export class RemoteBrowserControl {
     this.serial = task.catch(() => {});
     return task;
   }
-  async start(rootId: number): Promise<void> {
-    await this.stop();
+  async start(rootId: number, sessionId?: string): Promise<void> {
+    await this.stop('closed', false);
     const generation = this.generation;
     const tab = await this.api.tabs.get(rootId);
     if (generation !== this.generation) throw new Error('远程操作已结束，请重新打开操作页。');
     if (!tab?.url || !this.isHome(tab.url)) throw new Error('请先打开自己的 dot。');
-    this.root = rootId; this.selected = rootId; this.allowed.add(rootId); this.touch();
+    this.root = rootId; this.sessionId = sessionId; this.selected = rootId; this.allowed.add(rootId); this.touch();
     // Reconstruct only the root's descendants after a browser component restart.
     const tabs = await this.api.tabs.query({});
     this.alive(generation);
@@ -107,12 +110,12 @@ export class RemoteBrowserControl {
     }
     await this.attach(rootId, generation);
   }
-  async stop(reason = 'closed'): Promise<void> {
-    const active = this.root !== undefined, targets = [...this.attached];
+  async stop(reason = 'closed', notify = true): Promise<void> {
+    const active = this.root !== undefined, targets = [...this.attached], sessionId = this.sessionId;
     ++this.generation; clearTimeout(this.timer);
-    this.root = undefined; this.selected = undefined; this.allowed.clear(); this.attached.clear(); this.chooser = undefined; this.dialog = undefined;
+    this.root = undefined; this.sessionId = undefined; this.uploadUntil = 0; this.selected = undefined; this.allowed.clear(); this.attached.clear(); this.chooser = undefined; this.dialog = undefined;
     await Promise.all(targets.map(tabId => this.api.debugger.detach({ tabId }).catch(() => {})));
-    if (active) this.ended(reason);
+    if (active && notify) this.ended(reason, sessionId);
   }
   frame(): Promise<RemoteFrame> {
     return this.run(async generation => {
@@ -179,7 +182,13 @@ export class RemoteBrowserControl {
       if (!chooser || chooser.target.tabId !== this.alive(generation)) throw new Error('请先在画面中点选择文件。');
       if (!files.length || !chooser.multiple && files.length > 1) throw new Error('这次只能选择一个文件。');
       await this.command(chooser.target, 'DOM.setFileInputFiles', { files, backendNodeId: chooser.backendNodeId }, generation);
-      this.chooser = undefined;
+      this.chooser = undefined; this.uploadUntil = 0; this.touch();
+    });
+  }
+  prepareUpload(): Promise<void> {
+    return this.run(async () => {
+      if (!this.chooser || this.chooser.target.tabId !== this.alive()) throw new Error('请先在画面中点选择文件。');
+      this.uploadUntil = Date.now() + (this.options.uploadTimeoutMs ?? this.options.leaseMs); this.touch();
     });
   }
 }

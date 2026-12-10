@@ -17,10 +17,10 @@ const $=id=>document.getElementById(id), screen=$('screen'), status=$('status'),
 let token=location.hash.slice(1),client=sessionStorage.getItem('dot-client')||crypto.randomUUID();
 if(token){sessionStorage.setItem('dot-token',token);history.replaceState(null,'',location.pathname)}else token=sessionStorage.getItem('dot-token')||'';
 sessionStorage.setItem('dot-client',client);
-let lease='',seq=1,pollMs=config.pollMs,timer,frame,busy=false,loading=false,stopped=false,drag=false,press,revision=0,lastFrameAt=0;
+let lease='',seq=1,pollMs=config.pollMs,timer,frame,busy=false,loading=false,stopped=false,drag=false,picking=false,press,revision=0,lastFrameAt=0;
 const say=text=>status.textContent=text;
 const headers=()=>({Authorization:'Bearer '+token,'X-Remote-Client':client,'X-Remote-Lease':lease});
-async function api(path,body,extra){const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),config.requestTimeoutMs);try{const response=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{...headers(),...(extra||{'Content-Type':'application/json'})},body:body===undefined?undefined:extra?body:JSON.stringify(body),signal:abort.signal});let value;try{value=await response.json()}catch{throw new Error('连接中断，正在自动重试…')}if(!response.ok){const error=new Error(value.error);error.status=response.status;throw error}return value}finally{clearTimeout(timeout)}}
+async function api(path,body,extra){const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),path==='upload'?config.uploadTimeoutMs:config.requestTimeoutMs);try{const response=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{...headers(),...(extra||{'Content-Type':'application/json'})},body:body===undefined?undefined:extra?body:JSON.stringify(body),signal:abort.signal});let value;try{value=await response.json()}catch{throw new Error('连接中断，正在自动重试…')}if(!response.ok){const error=new Error(value.error);error.status=response.status;throw error}return value}finally{clearTimeout(timeout)}}
 function pause(message){lease='';clearTimeout(timer);$('resume').hidden=stopped;say(message)}
 function failed(error){if(error.status===410||error.status===401){stopped=true;pause(error.message)}else if(error.status===409){pause(error.message)}else say(error.message||'连接中断，正在自动重试…')}
 function schedule(){clearTimeout(timer);if(lease&&!stopped&&!document.hidden)timer=setTimeout(refresh,pollMs)}
@@ -39,11 +39,12 @@ $('drag').onclick=()=>{drag=!drag;$('drag').setAttribute('aria-pressed',String(d
 document.querySelectorAll('[data-key]').forEach(button=>button.onclick=()=>action({kind:'key',key:button.dataset.key}));
 $('tabs').onchange=()=>action({kind:'select-tab',tabId:Number($('tabs').value)});
 $('send').onclick=async()=>{const text=$('text').value;if(text&&!busy&&await action({kind:'text',text}))$('text').value=''};
-$('file').onchange=async()=>{const file=$('file').files[0];if(file)await action(null,file);$('file').value=''};
+$('file').onclick=()=>{picking=true};$('file').oncancel=()=>{picking=false;void refresh()};
+$('file').onchange=async()=>{picking=false;const file=$('file').files[0];if(file)await action(null,file);$('file').value=''};
 $('dialogYes').onclick=()=>action({kind:'dialog',accept:true,text:$('prompt').value});$('dialogNo').onclick=()=>action({kind:'dialog',accept:false});
 function release(){if(!lease)return;void fetch('/api/release',{method:'POST',headers:headers(),body:'{}',keepalive:true}).catch(()=>{});pause('操作已暂停，点击“继续操作”即可连接。')}
-document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});window.addEventListener('pagehide',release);
-$('resume').onclick=connect;$('end').onclick=async()=>{if(lease)try{await api('close',{})}catch{}stopped=true;pause('操作已结束，可以返回微信聊天。');screen.hidden=true;sessionStorage.removeItem('dot-token')};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&!picking)release();else if(!document.hidden&&lease&&!busy)void refresh()});window.addEventListener('pagehide',release);
+$('resume').onclick=connect;$('end').onclick=async()=>{try{await api('close',{})}catch(error){if(error.status!==410&&error.status!==401){pause(error.status?error.message:'暂时无法确认结束，请恢复网络后再点“结束”。');return}}stopped=true;pause('操作已结束，可以返回微信聊天。');screen.hidden=true;sessionStorage.removeItem('dot-token')};
 if(token)void connect();else{stopped=true;pause('请从微信里的完整链接打开操作页。')}
 })();
 </script></html>`;

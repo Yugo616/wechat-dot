@@ -40,7 +40,7 @@ const wait = async (check, label, ms = 15000) => { const deadline = Date.now() +
 let phone;
 try {
   await dot.open(false); await wait(() => loads > 0, 'fixture did not load');
-  dot.profile = { id: 'fixture-dot', name: '测试 dot', roomId: 'fixture-room', accountId: '', userId: 'fixture-owner', url: origin + '/' };
+  dot.profile = { id: 'fixture-dot', name: '测试 dot', roomId: 'fixture-room', accountId: '', userId: 'fixture-owner', url: origin + '/dots/home' };
   const link = await panel.link();
   const target = config.dot.runtime.platforms[`${process.platform}-${process.arch}`];
   phone = await chromium.launch({ executablePath: join(data, 'Browser Runtime', `${target.platform}-${config.dot.runtime.version}`, target.executable), headless: true });
@@ -48,6 +48,7 @@ try {
   const page = await context.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
   await wait(async () => { try { return (await fetch(new URL(link).origin)).ok; } catch { return false; } }, 'external page did not become reachable', 30000);
   await page.goto(link); await page.locator('#screen').waitFor({ state: 'visible', timeout: 30000 });
+  assert.equal(await dot.window.url(), dot.profile.url, 'phone must show the original dot rather than the browser home page');
   assert.equal(new URL(page.url()).hash, '', 'phone does not retain the access token in visible URL');
   const click = async (x, y) => {
     await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
@@ -58,19 +59,30 @@ try {
   await click(130, 200); await page.locator('#text').fill('中文输入，保留原卡片'); await page.locator('#send').click();
   await wait(() => events.some(e => e.kind === 'text' && e.value === '中文输入，保留原卡片'), 'phone text failed');
   await click(100, 280); await page.locator('#file').waitFor({ state: 'visible' });
-  const file = join(data, 'phone.txt'); await writeFile(file, 'phone file 中文'); await page.locator('#file').setInputFiles(file);
+  const file = join(data, 'phone.txt'); await writeFile(file, 'phone file 中文');
+  const choosing = page.waitForEvent('filechooser'); await page.locator('#file').click(); const chooser = await choosing;
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(dot.remoteActive, true, 'native file picker must retain the browser chooser');
+  await page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+  await chooser.setFiles(file);
   await wait(() => events.some(e => e.kind === 'file' && e.value === 'phone file 中文'), 'phone file failed');
   await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
   await page.screenshot({ path: '/tmp/wechat-dot-remote-phone.png', fullPage: true });
   await context.setOffline(true);
   await page.locator('#resume').waitFor({ state: 'visible', timeout: 12000 });
+  await page.locator('#end').click(); assert.doesNotMatch(await page.locator('#status').textContent(), /操作已结束/, 'failed close must not claim confirmation');
   await context.setOffline(false); await page.locator('#resume').click();
   await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
   assert.equal(events.filter(e => e.kind === 'choice').length, 1, 'network recovery must not replay input');
   await page.reload(); await page.locator('#resume').waitFor({ state: 'visible' }).catch(() => {});
   if (await page.locator('#resume').isVisible()) await page.locator('#resume').click();
   await page.locator('#screen').waitFor({ state: 'visible' });
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await page.locator('#resume').waitFor({ state: 'visible' });
+  await page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
   await page.locator('#end').click(); await wait(() => !dot.remoteActive, 'end did not release composer');
+  await new Promise(r => setTimeout(r, 20)); await assert.rejects(fetch(new URL(link).origin), 'ending a paused page revokes its server');
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log(`PASS: ${external ? 'external HTTPS tunnel' : 'loopback'} phone page: actual dedicated Chrome card click, Chinese input, upload, token removal, offline recovery without replay, reload and end. HTML ${Buffer.byteLength(require('../src/remote/page.ts').remotePage)} bytes. Fixtures only.`);
 } finally {

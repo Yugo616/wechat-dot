@@ -6,14 +6,22 @@ import { RemoteBrowserControl } from './remote';
 let socket: WebSocket | undefined;
 let connecting: Promise<void> | undefined;
 let tabId: number | undefined;
-const remote = new RemoteBrowserControl(chrome, { homeUrl: config.homeUrl, ...config.remote }, reason => {
-  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.closed', params: { reason } }));
+const remote = config.browser === 'extension' ? undefined : new RemoteBrowserControl(chrome, { homeUrl: config.homeUrl, uploadTimeoutMs: config.uploadTimeoutMs, ...config.remote }, (reason, sessionId) => {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.closed', params: { reason, sessionId } }));
 });
-let remoteTasks: Promise<unknown> = Promise.resolve();
+let binding: { id: string; tabId: number } | undefined, controlId: string | undefined, remoteEpoch = 0;
+function unbind(reason: string): Promise<void> {
+  const previous = binding; binding = undefined; controlId = undefined; remoteEpoch++;
+  if (previous && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.bindingClosed', params: { reason, bindingId: previous.id } }));
+  return remote?.stop(reason, false) ?? Promise.resolve();
+}
 
 async function dotTab(active = false): Promise<chrome.tabs.Tab> {
   tabId ??= (await chrome.storage.session.get('dotTab')).dotTab as number | undefined;
   let tab = tabId === undefined ? undefined : await chrome.tabs.get(tabId).catch(() => undefined);
+  if (binding && (!tab || tab.id !== binding.tabId || !tab.url?.startsWith(new URL(config.homeUrl).origin + '/'))) {
+    await unbind('page-changed'); throw new Error('dot 页面已变化，请重新打开操作页。');
+  }
   if (!tab || !tab.url?.startsWith(new URL(config.homeUrl).origin + '/')) {
     tab = (config.browser !== 'extension' ? (await chrome.tabs.query({ url: new URL(config.homeUrl).origin + '/*' }))[0] : undefined)
       ?? await chrome.tabs.create({ url: config.homeUrl, active });
@@ -32,19 +40,39 @@ async function dotTab(active = false): Promise<chrome.tabs.Tab> {
 }
 async function handle(action: string, args: any): Promise<any> {
   if (action === 'remote') {
-    if (config.browser === 'extension') throw new Error('远程操作只用于 WeChat Dot 的专用浏览器。');
-    const task = remoteTasks.catch(() => {}).then(async () => {
-      switch (args.operation) {
-        case 'start': return remote.start((await dotTab()).id!);
-        case 'stop': return remote.stop();
-        case 'frame': return remote.frame();
-        case 'input': return remote.input(args.input);
-        case 'upload': return remote.upload(args.files);
-        default: throw new Error('未知的远程操作。');
-      }
-    });
-    remoteTasks = task.catch(() => {});
-    return task;
+    if (!remote) throw new Error('远程操作只用于 WeChat Dot 的专用浏览器。');
+    if (args.operation === 'bind') {
+      const epoch = ++remoteEpoch; await remote.stop('closed', false);
+      const tab = await dotTab();
+      if (epoch !== remoteEpoch) throw new Error('操作页已结束。');
+      binding = { id: args.bindingId, tabId: tab.id! }; return;
+    }
+    if (args.operation === 'unbind') { if (!binding || binding.id === args.bindingId) await unbind('closed'); return; }
+    if (!binding || args.bindingId !== binding.id) throw new Error('操作页已结束，请重新获取链接。');
+    if (args.operation === 'check-binding') { await dotTab(); return; }
+    if (args.operation === 'stop') {
+      if (controlId !== args.sessionId) return;
+      ++remoteEpoch; controlId = undefined; return remote.stop('closed', false);
+    }
+    if (args.operation === 'start') {
+      const current = binding, epoch = remoteEpoch; controlId = args.sessionId;
+      const tab = await chrome.tabs.get(current.tabId);
+      if (!tab.url?.startsWith(new URL(config.homeUrl).origin + '/')) { await unbind('page-changed'); throw new Error('dot 页面已变化。'); }
+      if (typeof args.url !== 'string' || new URL(args.url).origin !== new URL(config.homeUrl).origin) throw new Error('dot 地址无效。');
+      if (tab.url !== args.url) { await chrome.tabs.update(tab.id!, { url: args.url }); await dotTab(); }
+      if (epoch !== remoteEpoch || binding !== current || controlId !== args.sessionId) throw new Error('操作页已结束。');
+      return remote.start(current.tabId, args.sessionId);
+    }
+    if (controlId !== args.sessionId) throw new Error('远程操作已结束。');
+    // Invoke immediately: the driver captures the generation before queuing work.
+    // In particular, stop must never wait behind a slow screenshot or input.
+    switch (args.operation) {
+      case 'frame': return remote.frame();
+      case 'input': return remote.input(args.input);
+      case 'upload-ready': return remote.prepareUpload();
+      case 'upload': return remote.upload(args.files);
+      default: throw new Error('未知的远程操作。');
+    }
   }
   const tab = await dotTab(action === 'show');
   if (action === 'show') return;
@@ -75,7 +103,7 @@ async function connect(): Promise<void> {
       } catch (e) { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: request.id, error: (e as Error).message, errorName: (e as Error).name })); }
     };
     ws.onclose = () => {
-      void remote.stop('disconnected');
+      void unbind('disconnected');
       if (socket === ws) socket = undefined;
       void chrome.action.setBadgeText({ text: '' });
       if (config.browser !== 'extension') setTimeout(() => { void resume(); }, config.pollIntervalMs);
@@ -105,9 +133,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 async function resume(): Promise<void> { if (config.browser !== 'extension' || (await chrome.storage.local.get('enabled')).enabled) await connect().catch(() => {}); }
 chrome.runtime.onStartup.addListener(() => { void resume(); });
 chrome.tabs.onRemoved.addListener(id => {
+  if (binding?.tabId === id) void unbind('tab-closed');
   if (id !== tabId) return;
   tabId = undefined; void chrome.storage.session.remove('dotTab');
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Page.closed', params: {} }));
+});
+chrome.tabs.onUpdated.addListener((id, change) => {
+  if (binding?.tabId === id && change.url && !change.url.startsWith(new URL(config.homeUrl).origin + '/')) void unbind('page-changed');
 });
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'reconnect') void resume(); });
 void chrome.alarms.create('reconnect', { periodInMinutes: 1 });

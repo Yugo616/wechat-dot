@@ -12,6 +12,7 @@ export async function prepareExtension(source: string, directory: string, config
   const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'));
   const origin = new URL(config.homeUrl).origin + '/*';
   manifest.key = config.extension.publicKey;
+  manifest.permissions = [...new Set([...(manifest.permissions ?? []).filter((p: string) => !['debugger', 'tabs'].includes(p)), ...(config.browser === 'extension' ? [] : ['debugger', 'tabs'])])];
   manifest.host_permissions = [origin];
   for (const script of manifest.content_scripts) script.matches = [origin];
   await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest));

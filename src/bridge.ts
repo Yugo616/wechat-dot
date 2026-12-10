@@ -311,9 +311,8 @@ export class Bridge {
             item = { type: 1, text_item: { text: `WeChat Dot：附件「${parts[i].attachment!.name}」无法转发。${contentError}\n可在 dot 中查看原文件。` } };
           }
         } else if (parts[i].interactive) {
-          if (!this.remote) throw new Error('操作页尚未准备完成，请检查更新。');
-          const link = await this.remote.link();
-          item = { type: 1, text_item: { text: `打开操作页：\n${link}\n在里面直接操作 dot。链接失效后，发“打开操作页”即可重新获取。` } };
+          const link = await this.remote?.link();
+          item = { type: 1, text_item: { text: link ? `打开操作页：\n${link}\n在里面直接操作 dot。链接失效后，发“打开操作页”即可重新获取。` : 'dot 有一项互动操作，请在 ChatGPT 中处理。' } };
         } else item = { type: 1, text_item: { text: parts[i].text! } };
         if (signal.aborted) return;
         await this.expire();

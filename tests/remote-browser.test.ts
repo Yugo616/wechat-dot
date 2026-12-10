@@ -112,9 +112,9 @@ test('phone control waits for composer work and blocks new automatic writes unti
   const opening = dot.beginRemote();
   await new Promise(r => setImmediate(r)); assert.deepEqual(calls, []);
   finishDraft(); await clearing; await opening;
-  assert.equal(dot.remoteActive, true); assert.deepEqual(calls, ['start']);
+  assert.equal(dot.remoteActive, true); assert.deepEqual(calls, ['bind', 'start']);
   await assert.rejects(dot.clearDraft('new draft', []), /手机|远程/);
-  await dot.endRemote(); assert.equal(dot.remoteActive, false); assert.deepEqual(calls, ['start', 'stop']);
+  await dot.endRemote(); assert.equal(dot.remoteActive, false); assert.deepEqual(calls, ['bind', 'start', 'stop', 'unbind']);
 });
 
 test('an account or browser change revokes the remote session before exposing another frame', async t => {
@@ -125,4 +125,39 @@ test('an account or browser change revokes the remote session before exposing an
   await dot.beginRemote(); user = 'someone-else';
   await assert.rejects(dot.remoteFrame(), /账号|登录|连接/);
   assert.equal(dot.remoteActive, false); assert.ok(!calls.includes('frame'));
+});
+
+test('stop cancels queued input immediately even while a screenshot is unresolved', async () => {
+  const f = browserFixture(); await f.control.start(1);
+  const original = f.api.debugger.sendCommand; let finish!: () => void;
+  f.api.debugger.sendCommand = async (target, method, params) => method === 'Page.captureScreenshot' ? new Promise(resolve => { finish = () => resolve({ data: 'jpeg' }); }) : original(target, method, params);
+  const frame = f.control.frame(); const frameRejected = assert.rejects(frame, /结束/);
+  while (!finish) await new Promise(r => setImmediate(r));
+  const input = f.control.input({ kind: 'click', x: 0.5, y: 0.5 }); const inputRejected = assert.rejects(input, /结束/);
+  await f.control.stop(); finish(); await frameRejected; await inputRejected;
+  assert.equal(f.events.filter(e => e.method.startsWith('Input.')).length, 0);
+});
+
+test('composer stays blocked until remote detach finishes and a new session waits for that barrier', async () => {
+  const dot = new DotClient(defaults.dot); let finishStop!: () => void; const calls: string[] = [];
+  dot.profile = { id: 'dot', name: 'dot', roomId: 'room', accountId: '', userId: 'owner', url: defaults.dot.homeUrl };
+  dot.window = { run: async () => ({ status: 200, text: JSON.stringify({ user: { id: 'owner' } }) }), remote: async (operation: string) => {
+    calls.push(operation); if (operation === 'stop') return new Promise(resolve => { finishStop = () => resolve({}); }); return {};
+  } } as any;
+  await dot.beginRemote(); const closing = dot.endRemote('released');
+  assert.equal(dot.remoteActive, true, 'detach is still using the page');
+  const opening = dot.beginRemote(); await new Promise(r => setImmediate(r));
+  assert.equal(calls.filter(x => x === 'start').length, 1);
+  finishStop(); await closing; await opening;
+  const nextClosing = dot.endRemote(); await new Promise(r => setImmediate(r)); finishStop(); await nextClosing;
+});
+
+test('a workspace switch revokes a link even after the phone releases its control lease', async () => {
+  const dot = new DotClient(defaults.dot); let ended = 0;
+  dot.profile = { id: 'dot', name: 'dot', roomId: 'room', accountId: 'workspace-a', userId: 'owner', url: defaults.dot.homeUrl };
+  dot.window = { run: async () => ({ status: 200, text: JSON.stringify({ user: { id: 'owner' } }) }), remote: async () => ({}) } as any;
+  await dot.beginRemote(); await dot.endRemote('released'); dot.on('remote-ended', () => { ended++; });
+  await (dot as any).observe('Network.requestWillBeSent', { request: { url: defaults.dot.homeUrl + 'backend-api/ping', method: 'GET', headers: { 'ChatGPT-Account-Id': 'workspace-b' } } });
+  assert.equal(ended, 1);
+  await dot.endRemote();
 });

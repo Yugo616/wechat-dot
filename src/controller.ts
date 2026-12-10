@@ -77,7 +77,7 @@ export async function createController(host: DesktopHost, suppliedConfig?: Confi
     }
     if ((status.dot === 'error' || status.weixin === 'error') && !hadAccessError) show();
   }
-  const remote = new RemotePanel(dot, config, host.userDirectory, { status: remoteDetail => publish({ remoteDetail }) });
+  const remote = config.dot.browser === 'extension' ? undefined : new RemotePanel(dot, config, host.userDirectory, { status: remoteDetail => publish({ remoteDetail }) });
   const bridge = new Bridge(store, weixin, dot, config, publish, remote);
   dot.on('remote-active', remoteActive => publish({ remoteActive }));
   dot.on('problem', e => {
@@ -258,7 +258,7 @@ export async function createController(host: DesktopHost, suppliedConfig?: Confi
         await discover();
       }
       if (name === 'pause') await pause();
-      if (name === 'end-remote') await remote.close();
+      if (name === 'end-remote') await remote?.close();
       if (name === 'received' || name === 'retry') {
         await pause();
         await bridge.resolveUncertain(name === 'retry');

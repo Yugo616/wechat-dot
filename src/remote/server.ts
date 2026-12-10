@@ -10,11 +10,12 @@ import { remotePage } from './page';
 import { tunnelStarter, type StartTunnel, type Tunnel } from './tunnel';
 
 type RemoteDot = EventEmitter & {
+  bindRemoteLink(): Promise<void>; prepareRemoteUpload(): Promise<void>;
   beginRemote(): Promise<void>; endRemote(reason?: string): Promise<void>;
   remoteFrame(): Promise<RemoteFrame>; remoteInput(input: RemoteInput): Promise<void>; remoteUpload(files: string[]): Promise<void>;
 };
 type Result = { status: number; value: unknown };
-type Lease = { id: string; client: string; used: number; ready: Promise<void>; seq: number; fingerprint?: string; action?: Promise<Result> };
+type Lease = { id: string; client: string; used: number; ready: Promise<void>; seq: number; fingerprint?: string; action?: Promise<Result>; holdUntil?: number; uploading?: boolean };
 type Session = { token: string; born: number; used: number; abort: AbortController; server?: Server; tunnel?: Tunnel; directory?: string;
   lease?: Lease; ready?: Promise<string>; timer?: NodeJS.Timeout };
 class HttpError extends Error { constructor(readonly status: number, text: string) { super(text); } }
@@ -59,8 +60,9 @@ export class RemotePanel {
     }
   }
   private async open(session: Session): Promise<string> {
+    await this.dot.bindRemoteLink(); this.alive(session);
     const server = session.server = createServer((req, res) => { void this.handle(session, req, res); });
-    server.requestTimeout = this.config.remote.requestTimeoutMs; server.headersTimeout = this.config.remote.requestTimeoutMs;
+    server.requestTimeout = this.config.dot.uploadTimeoutMs; server.headersTimeout = this.config.remote.requestTimeoutMs;
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     this.alive(session);
     const address = server.address(); if (!address || typeof address === 'string') throw expired();
@@ -76,7 +78,7 @@ export class RemotePanel {
   private async sweep(session: Session): Promise<void> {
     if (this.session !== session) return;
     if (this.isExpired(session)) { await this.close(); return; }
-    if (session.lease && this.now() - session.lease.used > this.config.dot.remote.leaseMs) await this.release(session);
+    if (session.lease && this.leaseExpired(session.lease)) await this.release(session);
   }
   private async release(session: Session): Promise<void> {
     if (!session.lease) return;
@@ -109,14 +111,15 @@ export class RemotePanel {
     session.used = this.now();
   }
   private async lease(session: Session, req: IncomingMessage): Promise<Lease> {
-    if (session.lease && this.now() - session.lease.used > this.config.dot.remote.leaseMs) await this.release(session);
+    if (session.lease && this.leaseExpired(session.lease)) await this.release(session);
     const lease = session.lease;
     if (!lease || lease.id !== req.headers['x-remote-lease'] || lease.client !== req.headers['x-remote-client']) throw leaseEnded();
     lease.used = this.now(); await lease.ready; this.checkLease(session, lease); return lease;
   }
   private checkLease(session: Session, lease: Lease): void { this.alive(session); if (session.lease !== lease) throw leaseEnded(); }
+  private leaseExpired(lease: Lease): boolean { return this.now() > Math.max(lease.used + this.config.dot.remote.leaseMs, lease.holdUntil ?? 0); }
   private async connect(session: Session, req: IncomingMessage): Promise<unknown> {
-    if (session.lease && this.now() - session.lease.used > this.config.dot.remote.leaseMs) await this.release(session);
+    if (session.lease && this.leaseExpired(session.lease)) await this.release(session);
     const client = req.headers['x-remote-client'];
     if (typeof client !== 'string' || !/^[\w-]{1,80}$/.test(client)) throw new HttpError(400, '请重新打开操作页。');
     if (session.lease?.client !== client && session.lease) throw new HttpError(409, '另一个操作页正在使用，请先在那里结束操作。');
@@ -162,15 +165,21 @@ export class RemotePanel {
     const respond = ({ status, value }: Result) => { if (!res.destroyed) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); } };
     try {
       const path = req.url?.split('?')[0];
-      if (req.method === 'GET' && path === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(remotePage.replace('__REMOTE_CONFIG__', JSON.stringify({ pollMs: this.config.remote.pollMs, requestTimeoutMs: this.config.remote.requestTimeoutMs, leaseMs: this.config.dot.remote.leaseMs }))); return; }
+      if (req.method === 'GET' && path === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(remotePage.replace('__REMOTE_CONFIG__', JSON.stringify({ pollMs: this.config.remote.pollMs, requestTimeoutMs: this.config.remote.requestTimeoutMs, leaseMs: this.config.dot.remote.leaseMs, uploadTimeoutMs: this.config.dot.uploadTimeoutMs }))); return; }
       this.authenticate(session, req);
       if (req.method === 'POST' && path === '/api/connect') { respond({ status: 200, value: await this.connect(session, req) }); return; }
+      if (req.method === 'POST' && path === '/api/close') {
+        if (session.lease && session.lease.client !== req.headers['x-remote-client']) throw new HttpError(409, '另一个操作页正在使用，请先在那里结束操作。');
+        respond({ status: 200, value: { ok: true } }); setImmediate(() => { if (this.session === session) void this.close(); }); return;
+      }
       const lease = await this.lease(session, req);
       if (req.method === 'GET' && path === '/api/frame') {
-        const frame = await this.dot.remoteFrame(); this.checkLease(session, lease); respond({ status: 200, value: frame }); return;
+        const frame = await this.dot.remoteFrame(); this.checkLease(session, lease);
+        if (frame.fileChooser) lease.holdUntil ??= this.now() + this.config.dot.uploadTimeoutMs;
+        else if (!lease.uploading) lease.holdUntil = undefined;
+        respond({ status: 200, value: frame }); return;
       }
       if (req.method === 'POST' && path === '/api/release') { await this.release(session); respond({ status: 200, value: { ok: true } }); return; }
-      if (req.method === 'POST' && path === '/api/close') { respond({ status: 200, value: { ok: true } }); setImmediate(() => { if (this.session === session) void this.close(); }); return; }
       if (req.method === 'POST' && path === '/api/input') {
         const bytes = await this.bytes(req, this.config.remote.maxInputBytes);
         let body: any; try { body = JSON.parse(bytes.toString()); } catch { throw new HttpError(400, '无法识别这个操作，请刷新画面。'); }
@@ -178,6 +187,9 @@ export class RemotePanel {
         respond(await this.action(session, lease, body.seq, fingerprint, () => this.dot.remoteInput(this.input(body.input)))); return;
       }
       if (req.method === 'POST' && path === '/api/upload') {
+        lease.uploading = true; lease.holdUntil = this.now() + this.config.dot.uploadTimeoutMs;
+        try {
+        if (Number(req.headers['x-remote-sequence']) === lease.seq + 1) await this.dot.prepareRemoteUpload();
         const bytes = await this.bytes(req, this.config.storage.maxMediaBytes);
         let name: string; try { name = decodeURIComponent(String(req.headers['x-remote-filename'] ?? '附件')); } catch { throw new HttpError(400, '文件名无法读取，请重新选择文件。'); }
         const fingerprint = createHash('sha256').update('upload').update(name).update(bytes).digest('hex');
@@ -187,6 +199,7 @@ export class RemotePanel {
           const file = await media.save(randomUUID(), name, bytes); this.checkLease(session, lease);
           await this.dot.remoteUpload([file.path]);
         })); return;
+        } finally { lease.uploading = false; lease.holdUntil = undefined; lease.used = this.now(); }
       }
       throw new HttpError(404, '这个操作不存在，请刷新画面。');
     } catch (error) { respond(this.failure(error)); }
