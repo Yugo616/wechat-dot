@@ -76,7 +76,7 @@
         "win32-x64": { "asset": "cloudflared-windows-amd64.exe", "executable": "cloudflared.exe", "sha256": "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba" }
       }
     },
-    "readiness": {"timeoutMs": 180000, "requestTimeoutMs": 10000, "retryMs": 1500},
+    "readiness": {"timeoutMs": 180000, "reuseTimeoutMs": 10000, "requestTimeoutMs": 10000, "retryMs": 1500},
     "ssh": {"host": "localhost.run", "port": 22, "username": "nokey", "hostname": "app.lhr.life", "hostKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILVqOuSMnyeGDVO1lG6EaG5In/dXABCchhmHKkuRU2s9", "systemExecutable": {"darwin": "/usr/bin/ssh", "win32": "System32/OpenSSH/ssh.exe"}, "connectTimeoutMs": 15000, "startupTimeoutMs": 30000, "stopTimeoutMs": 3000, "keepaliveMs": 15000, "keepaliveCount": 3, "runtime": {"version": "10.4.0.0p1-Preview", "baseUrl": "https://github.com/PowerShell/Win32-OpenSSH/releases/download", "downloadTimeoutMs": 300000, "setupTimeoutMs": 30000, "maxDownloadBytes": 16777216, "platforms": {"win32-x64": {"asset": "OpenSSH-Win64.zip", "executable": "OpenSSH-Win64/ssh.exe", "sha256": "b67ff8becd203502190ec42ac7787c24c2cd3325ed7700485fe7a1c83d2a7957"}}}},
     "tunnel": { "hostname": "trycloudflare.com", "startupTimeoutMs": 60000, "stopTimeoutMs": 3000, "retryDelayMs": 30000, "maxRetryDelayMs": 300000, "protocol": "http2" }
   },

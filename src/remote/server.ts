@@ -7,7 +7,7 @@ import type { Config } from '../config';
 import type { RemoteFrame, RemoteInput } from './types';
 import { MediaStore } from '../media';
 import { remotePage } from './page';
-import type { Health } from './readiness';
+import { waitForPublic, type Health } from './readiness';
 import { tunnelStarter, type StartTunnel, type Tunnel } from './tunnel';
 
 type RemoteDot = EventEmitter & {
@@ -17,8 +17,9 @@ type RemoteDot = EventEmitter & {
 };
 type Result = { status: number; value: unknown };
 type Lease = { id: string; client: string; used: number; ready: Promise<void>; seq: number; fingerprint?: string; action?: Promise<Result>; holdUntil?: number; uploading?: boolean };
-type Session = { token: string; born: number; used: number; abort: AbortController; directory?: string; lease?: Lease; ready?: Promise<string> };
+type Session = { token: string; born: number; used: number; abort: AbortController; directory?: string; lease?: Lease; ready?: Promise<string>; checking?: Promise<string> };
 type Transport = { abort: AbortController; used: number; health: Health; server?: Server; tunnel?: Tunnel; ready?: Promise<Tunnel>; timer?: NodeJS.Timeout };
+class StaleTransport extends Error {}
 class HttpError extends Error { constructor(readonly status: number, text: string) { super(text); } }
 const expired = () => new HttpError(410, '操作页已结束，请回微信发送“打开操作页”。');
 const leaseEnded = () => new HttpError(409, '操作已暂停，点击“继续操作”即可连接。');
@@ -31,6 +32,7 @@ export class RemotePanel {
   private startTunnel: StartTunnel;
   private retryAt = 0;
   private failures = 0;
+  private generation = 0;
   constructor(private dot: RemoteDot, private config: Config, private directory: string,
     private options: { now?: () => number; startTunnel?: StartTunnel; status?: (text?: string) => void } = {}) {
     this.now = options.now ?? Date.now;
@@ -42,9 +44,23 @@ export class RemotePanel {
     dot.on('closed', () => { void this.close(); });
   }
   async link(): Promise<string> {
+    const generation = this.generation;
     if (this.closing) await this.closing;
+    if (generation !== this.generation) throw expired();
     if (this.session && this.isExpired(this.session)) await this.endSession();
-    if (this.session) { this.session.used = this.now(); if (this.transport) this.transport.used = this.now(); return this.session.ready!; }
+    if (generation !== this.generation) throw expired();
+    if (this.session) {
+      const session = this.session; session.used = this.now();
+      if (!session.checking) session.checking = (async () => {
+        try {
+          const link = await session.ready!; this.alive(session);
+          const transport = this.transport!; await this.verifyTransport(transport); this.alive(session);
+          transport.used = this.now(); return link;
+        } catch (error) { return this.failedLink(session, error); }
+        finally { session.checking = undefined; }
+      })();
+      return session.checking;
+    }
     if (this.now() < this.retryAt) {
       const text = `操作页暂时连不上，${Math.ceil((this.retryAt - this.now()) / 1000)} 秒后自动重试。`;
       this.options.status?.(text); throw new Error(text);
@@ -52,29 +68,47 @@ export class RemotePanel {
     const session: Session = { token: randomBytes(32).toString('hex'), born: this.now(), used: this.now(), abort: new AbortController() };
     this.session = session; session.ready = this.open(session);
     try { const link = await session.ready; this.retryAt = 0; this.failures = 0; return link; }
-    catch (error) {
-      if (this.session === session) {
-        await this.close();
-        this.retryAt = this.now() + Math.min(this.config.remote.tunnel.retryDelayMs * 2 ** this.failures++, this.config.remote.tunnel.maxRetryDelayMs);
-        this.options.status?.('操作页暂时连不上，正在自动重试。文字聊天可以继续。');
-      }
-      throw error;
+    catch (error) { return this.failedLink(session, error); }
+  }
+  private async failedLink(session: Session, error: unknown): Promise<string> {
+    if (this.session === session) {
+      const closing = this.close(), generation = this.generation; await closing;
+      if (generation !== this.generation) throw expired();
+      if (error instanceof StaleTransport) return this.link();
+      this.retryAt = this.now() + Math.min(this.config.remote.tunnel.retryDelayMs * 2 ** this.failures++, this.config.remote.tunnel.maxRetryDelayMs);
+      this.options.status?.('操作页暂时连不上，正在自动重试。文字聊天可以继续。');
     }
+    throw error;
+  }
+  private async verifyTransport(transport: Transport): Promise<void> {
+    this.options.status?.('正在确认手机操作页可以打开…');
+    try {
+      await waitForPublic(transport.tunnel!.url, transport.health, { ...this.config.remote.readiness, timeoutMs: this.config.remote.readiness.reuseTimeoutMs }, transport.abort.signal);
+      this.options.status?.();
+    } catch { transport.abort.signal.throwIfAborted(); throw new StaleTransport(); }
   }
   private async open(session: Session): Promise<string> {
     await this.dot.bindRemoteLink(); this.alive(session);
+    const reuse = Boolean(this.transport);
     if (!this.transport) {
       const transport: Transport = { abort: new AbortController(), used: this.now(), health: { path: '/health/' + randomBytes(16).toString('hex'), value: randomBytes(32).toString('hex') } };
       this.transport = transport; transport.ready = this.openTransport(transport);
     }
     const transport = this.transport, tunnel = await transport.ready!;
+    this.alive(session); if (reuse) await this.verifyTransport(transport);
     this.alive(session); transport.used = this.now(); this.options.status?.();
     return tunnel.url + '/#' + session.token;
   }
   private async openTransport(transport: Transport): Promise<Tunnel> {
     const server = transport.server = createServer((req, res) => { void this.handle(req, res); });
     server.requestTimeout = this.config.dot.uploadTimeoutMs; server.headersTimeout = this.config.remote.requestTimeoutMs;
-    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => { server.off('error', fail); server.off('listening', ready); server.off('close', abort); transport.abort.signal.removeEventListener('abort', abort); };
+      const fail = (error: Error) => { cleanup(); reject(error); }, ready = () => { cleanup(); resolve(); }, abort = () => fail(expired());
+      server.once('error', fail); server.once('listening', ready); server.once('close', abort);
+      transport.abort.signal.addEventListener('abort', abort, { once: true });
+      if (transport.abort.signal.aborted) abort(); else server.listen(0, '127.0.0.1');
+    });
     if (this.transport !== transport) throw expired();
     const address = server.address(); if (!address || typeof address === 'string') throw expired();
     const tunnel = await this.startTunnel(`http://127.0.0.1:${address.port}`, transport.abort.signal, () => { if (this.transport === transport) void this.close(); }, transport.health);
@@ -109,6 +143,7 @@ export class RemotePanel {
     try { await closing; } finally { if (this.closing === closing) this.closing = undefined; }
   }
   async close(): Promise<void> {
+    ++this.generation;
     const transport = this.transport; this.transport = undefined;
     transport?.abort.abort(); clearInterval(transport?.timer);
     const ended = this.endSession();

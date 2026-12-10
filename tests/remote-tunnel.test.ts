@@ -16,7 +16,7 @@ async function httpFixture(t: any, handle: RequestListener) {
   return `http://127.0.0.1:${(server.address() as any).port}`;
 }
 const health = { path: '/health-fixture', value: 'fixture-nonce' };
-const readiness = { timeoutMs: 500, requestTimeoutMs: 100, retryMs: 10 };
+const readiness = { reuseTimeoutMs: 100, timeoutMs: 500, requestTimeoutMs: 100, retryMs: 10 };
 
 test('route verification waits for the real origin and switches past a service error page', async t => {
   let requests = 0, closed = 0, redirected = 0;
@@ -46,7 +46,7 @@ test('cancelling a public readiness check closes that route without starting a f
   assert.equal(closed, 1); assert.equal(fallback, 0);
 });
 
-async function sshFixture(t: any, wrongKey = false) {
+async function sshFixture(t: any, wrongKey = false, interleave = false) {
   const root = await mkdtemp(join(tmpdir(), 'wechat dot ssh '));
   const key = utils.generateKeyPairSync('ed25519'); let client: any, stream: any;
   const server = new Server({ hostKeys: [key.private] }, connection => {
@@ -58,12 +58,14 @@ async function sshFixture(t: any, wrongKey = false) {
         assert.equal(info.command, '--output json'); stream = accept();
         // Includes an unrelated URL and split JSON, as the actual service does.
         stream.write('Welcome https://admin.localhost.run\n{"type":"run.localhost.tunnel.created",');
-        setImmediate(() => stream.write('"subject":"fixture.app.lhr.life","data":{"port":80}}\n'));
+        const finish = () => stream.write('"subject":"fixture.app.lhr.life","data":{"port":80}}\n');
+        if (interleave) setTimeout(() => { stream.stderr.write('relay diagnostic\n'); setTimeout(finish, 50); }, 50); else setImmediate(finish);
       });
     });
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const config = structuredClone(defaults.remote.ssh);
+  if (interleave) config.startupTimeoutMs = 3000;
   config.host = '127.0.0.1'; config.port = (server.address() as any).port;
   config.hostKey = (wrongKey ? utils.generateKeyPairSync('ed25519') : key).public.trim();
   const local = await httpFixture(t, (_req, res) => res.end('only the panel port'));
@@ -88,4 +90,11 @@ test('the pinned SSH relay forwards only the panel port and revokes a rotated ad
 test('a relay with the wrong host key cannot get access to the local panel', async t => {
   const f = await sshFixture(t, true);
   await assert.rejects(f.start(f.local, f.abort.signal, () => {}));
+});
+
+
+test('SSH diagnostic output cannot corrupt a split tunnel registration event', async t => {
+  const f = await sshFixture(t, false, true);
+  const tunnel = await f.start(f.local, f.abort.signal, () => {}); t.after(() => tunnel.close());
+  assert.equal(tunnel.url, 'https://fixture.app.lhr.life'); assert.match(await f.request(), /only the panel port/);
 });

@@ -33,7 +33,7 @@ export function sshTunnelStarter(config: Settings, directory: string, progress?:
       '-o', `ConnectTimeout=${Math.ceil(config.connectTimeoutMs / 1000)}`, '-o', `ServerAliveInterval=${Math.ceil(config.keepaliveMs / 1000)}`,
       '-o', `ServerAliveCountMax=${config.keepaliveCount}`, '-R', `80:127.0.0.1:${local.port}`, `${config.username}@${config.host}`, '--', '--output', 'json'];
     const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stopping = false, closed = false, ready = false, url: string | undefined, output = '';
+    let stopping = false, closed = false, ready = false, url: string | undefined;
     let resolve!: (value: Tunnel) => void, reject!: (error: Error) => void;
     const pending = new Promise<Tunnel>((yes, no) => { resolve = yes; reject = no; });
     let exit!: () => void; const exited = new Promise<void>(done => { exit = done; });
@@ -45,7 +45,7 @@ export function sshTunnelStarter(config: Settings, directory: string, progress?:
     const fail = () => { reject(new Error('操作页线路暂时连不上，正在切换连接。')); void close(); };
     const abort = () => { reject(new Error('操作页已结束。')); void close(); };
     const timeout = setTimeout(fail, config.startupTimeoutMs); timeout.unref();
-    const consume = (chunk: Buffer) => {
+    const consume = () => { let output = ''; return (chunk: Buffer) => {
       output += chunk.toString();
       for (let end; (end = output.indexOf('\n')) >= 0;) {
         const line = output.slice(0, end).trim(); output = output.slice(end + 1);
@@ -60,8 +60,8 @@ export function sshTunnelStarter(config: Settings, directory: string, progress?:
         } catch {}
       }
       if (output.length > 65536) fail();
-    };
-    child.stdout.on('data', consume); child.stderr.on('data', consume);
+    }; };
+    child.stdout.on('data', consume()); child.stderr.on('data', consume());
     child.once('error', fail);
     child.once('close', () => {
       closed = true; clearTimeout(timeout); signal.removeEventListener('abort', abort); exit();

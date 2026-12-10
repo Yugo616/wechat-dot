@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer, Server } from 'node:http';
+import { once } from 'node:events';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +9,7 @@ import { join } from 'node:path';
 import defaults from '../config/defaults.json';
 import { RemotePanel } from '../src/remote/server';
 
-async function fixture(t: any) {
+async function fixture(t: any, route?: (local: string) => Promise<string>) {
   const root = await mkdtemp(join(tmpdir(), 'wechat-dot-panel-test-'));
   let now = 1000, starts = 0, stops = 0, tunnelClosed = 0;
   const inputs: any[] = [], uploads: string[][] = [];
@@ -17,7 +19,7 @@ async function fixture(t: any) {
     remoteInput: async (input: any) => { inputs.push(input); }, remoteUpload: async (files: string[]) => { uploads.push(files); }
   });
   const config = structuredClone(defaults); config.storage.maxMediaBytes = 8;
-  const panel = new RemotePanel(dot, config, root, { now: () => now, startTunnel: async local => ({ url: local, close: async () => { tunnelClosed++; } }) });
+  const panel = new RemotePanel(dot, config, root, { now: () => now, startTunnel: async local => ({ url: route ? await route(local) : local, close: async () => { tunnelClosed++; } }) });
   t.after(async () => { await panel.close(); await rm(root, { recursive: true, force: true }); });
   const link = new URL(await panel.link()), token = link.hash.slice(1); link.hash = '';
   const base = link.href.replace(/\/$/, '');
@@ -157,4 +159,44 @@ test('a valid slow upload retains control while its body is still arriving', asy
   await new Promise(r => setTimeout(r, 20)); f.advance(f.config.dot.remote.leaseMs + 1);
   assert.equal((await f.call('/api/frame', undefined, { 'X-Remote-Lease': body.lease })).status, 200);
   finish(); assert.equal((await uploading).status, 200); assert.equal(f.uploads.length, 1);
+});
+
+
+test('pause cancels renewal even while an expired session is still releasing control', async t => {
+  const f = await fixture(t); let release!: () => void, entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  f.dot.endRemote = async () => { entered(); await new Promise<void>(resolve => { release = resolve; }); };
+  f.advance(f.config.remote.idleMs + 1);
+  const renewal = f.panel.link(); const result = renewal.then(() => 'published', () => 'cancelled');
+  await started; const pause = f.panel.close(); release(); await pause;
+  f.dot.endRemote = async () => {};
+  assert.equal(await result, 'cancelled');
+  assert.equal(f.stats().tunnelClosed, 1);
+});
+
+test('closing between listen and listening settles the pending link', async t => {
+  const f = await fixture(t); await f.panel.close();
+  const listen = Server.prototype.listen;
+  t.mock.method(Server.prototype, 'listen', function(this: Server, ...args: any[]) {
+    const result = (listen as any).apply(this, args);
+    queueMicrotask(() => { void f.panel.close(); }); return result;
+  });
+  const result = f.panel.link().then(() => 'published', () => 'cancelled');
+  assert.equal(await Promise.race([result, new Promise(resolve => setTimeout(() => resolve('pending'), 300))]), 'cancelled');
+});
+
+for (const expires of [false, true]) test(`a dead public edge is replaced before issuing ${expires ? 'a new' : 'the existing'} session link`, async t => {
+  let target = '', broken = false, routes = 0;
+  const edge = createServer(async (req, res) => {
+    if (broken) { res.writeHead(502); res.end('relay unavailable'); return; }
+    const result = await fetch(target + req.url); res.writeHead(result.status); res.end(await result.text());
+  });
+  edge.listen(0, '127.0.0.1'); await once(edge, 'listening');
+  t.after(() => { edge.closeAllConnections(); return new Promise<void>(resolve => edge.close(() => resolve())); });
+  const origin = `http://127.0.0.1:${(edge.address() as any).port}`;
+  const f = await fixture(t, async local => { target = local; return ++routes === 1 ? origin : local; });
+  Object.assign(f.config.remote.readiness, { reuseTimeoutMs: 60, requestTimeoutMs: 20, retryMs: 5 });
+  broken = true; if (expires) f.advance(f.config.remote.idleMs + 1);
+  const next = new URL(await f.panel.link());
+  assert.notEqual(next.origin, origin); assert.equal(routes, 2); assert.equal(f.stats().tunnelClosed, 1);
 });

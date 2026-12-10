@@ -66,8 +66,19 @@ try {
   await click(130, 200); await focusing;
   const disabledWhileFocusing = await page.locator('#send').isDisabled(); releaseFocus();
   assert.equal(disabledWhileFocusing, true, 'send must not silently discard text while the previous focus action is pending');
+  let releaseFrame, sawFrame, frameHeld = false;
+  const frameStarted = new Promise(resolve => { sawFrame = resolve; }), heldFrame = new Promise(resolve => { releaseFrame = resolve; });
+  await page.route('**/api/frame', async route => {
+    if (!frameHeld && events.some(e => e.kind === 'text')) { frameHeld = true; sawFrame(); await heldFrame; }
+    await route.continue();
+  });
   await page.locator('#text').fill('中文输入，保留原卡片'); await page.locator('#send').click();
   await wait(() => events.some(e => e.kind === 'text' && e.value === '中文输入，保留原卡片'), 'phone text failed');
+  await frameStarted;
+  const safeWhileRefreshing = await page.locator('#send').isDisabled() || await page.locator('#text').inputValue() === '';
+  releaseFrame(); assert.equal(safeWhileRefreshing, true, 'an acknowledged draft cannot be sent a second time while its new frame is delayed');
+  await page.waitForFunction(() => document.getElementById('text').value === '');
+  assert.equal(events.filter(e => e.kind === 'text' && e.value === '中文输入，保留原卡片').length, 1);
   await click(100, 280); await page.locator('#file').waitFor({ state: 'visible' });
   const file = join(data, 'phone.txt'); await writeFile(file, 'phone file 中文');
   const choosing = page.waitForEvent('filechooser'); await page.locator('#file').click(); const chooser = await choosing;
