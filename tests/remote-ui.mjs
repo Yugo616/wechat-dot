@@ -36,7 +36,8 @@ const server = createServer(async (req, res) => {
 });
 server.listen(0, '127.0.0.1'); await once(server, 'listening');
 const origin = `http://127.0.0.1:${server.address().port}`;
-config.dot.homeUrl = origin + '/'; config.dot.requestTimeoutMs = 15000; if (!external) { config.remote.pollMs = 250; config.dot.remote.leaseMs = 4000; }
+config.dot.homeUrl = origin + '/';
+if (!external) config.remote.pollMs = 250;
 await buildExtension(resources, config.dot);
 configureRuntime({ userDirectory: data, extensionDirectory: resources, fetch });
 const dot = new DotClient(config.dot);
@@ -120,8 +121,8 @@ try {
   };
   if (!external) {
     let frames = 0;
-    const originalFrame = dot.remoteFrame.bind(dot), still = await originalFrame();
-    dot.remoteFrame = async () => { frames++; return still; };
+    const originalFrame = dot.remoteFrame.bind(dot);
+    dot.remoteFrame = async () => { frames++; return originalFrame(); };
     await page.waitForTimeout(config.remote.pollMs * 10);
     assert.ok(frames > 0 && frames < 8, 'unchanged pages should take fewer screenshots: ' + frames);
     progress('idle refreshes in 10 polling intervals: ' + frames);

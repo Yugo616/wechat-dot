@@ -72,12 +72,14 @@ jobs:
           node tests/native-backend.mjs
           node tests/native-updater.mjs
       - name: Test bundled Node and dedicated browser
+        id: native-browser
         run: |
           node -e "require('node:fs').mkdirSync(process.env.WECHAT_DOT_BROWSER_RUNTIME, { recursive: true })"
           node tests/native-browser.mjs
         env:
           WECHAT_DOT_BROWSER_RUNTIME: ${{ runner.temp }}/wechat-dot-browser-runtime
       - name: Check phone control in the dedicated browser
+        if: ${{ !cancelled() && (steps.native-browser.outcome == 'success' || steps.native-browser.outcome == 'failure') }}
         run: |
           node --import tsx tests/remote-browser.mjs
           node --import tsx tests/remote-ui.mjs

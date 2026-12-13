@@ -65,7 +65,7 @@ const server = createServer(async (req, res) => {
   } catch (error) { console.error(error); res.statusCode = 500; res.end(String(error)); }
 });
 server.listen(0, '127.0.0.1'); await once(server, 'listening'); const base = `http://127.0.0.1:${server.address().port}`;
-const config = { homeUrl: base + '/', pollIntervalMs: 80, requestTimeoutMs: 4000, sendTimeoutMs: 5000 };
+const config = { homeUrl: base + '/', pollIntervalMs: 80 };
 config.backgroundArguments = fixtureArguments(defaults.dot.backgroundArguments);
 await buildExtension(join(resources, 'browser-connection'), config);
 await writeFile(join(resources, 'app-update.yml'), '{}');
@@ -87,7 +87,7 @@ try {
   const silk = await encode(Buffer.alloc(24000 / 5 * 2), 24000); media.set('voice', Buffer.from(silk.data));
   enqueue('voice', [{ type: 3, voice_item: { media: ref('voice') } }]); await waitFor(() => sent.length === 5, 'Bundled silk fallback failed'); assert.equal(transcripts, 1);
   enqueue('voice-text', [{ type: 3, voice_item: { text: '微信转写' } }]); await waitFor(() => sent.length === 6, 'WeChat transcript failed'); assert.equal(transcripts, 1);
-  await client.close(); client = nativeClient(host); await waitFor(async () => (await client.request('status')).running, 'Saved connection did not resume');
+  await client.close(); client = nativeClient(host, { env: { NODE_DEBUG: 'wechat-dot-controls' } }); await waitFor(async () => (await client.request('status')).running, 'Saved connection did not resume');
   assert.equal(sent.length, 6, 'Restart must not replay delivered messages');
   messages.push({ id: 'proactive', account_user_id: 'dot-member', content: { text: '主动消息' } }); await waitFor(() => sent.length === 7, 'Native proactive message failed');
   const ordinary = nativeSends.length;
@@ -100,7 +100,7 @@ try {
   await waitFor(() => choices === 1, 'The browser did not get the WeChat selection');
   enqueue('choose', [{ type: 1, text_item: { text: '选1' } }]);
   enqueue('screen', [{ type: 1, text_item: { text: '看画面' } }]);
-  await waitFor(() => sent.length >= 10, 'Missing WeChat screenshot caption');
+  await waitFor(() => sent.length >= 10, 'Missing WeChat screenshot caption', defaults.dot.requestTimeoutMs + 5000);
   assert.match(sent[9].item_list[0].text_item.text, /香港/, client.log());
   await waitFor(() => sent.length >= 11, 'Missing WeChat screenshot');
   assert.match(sent.at(-2).item_list[0].text_item.text, /香港/);

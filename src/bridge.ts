@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { access } from 'node:fs/promises';
+import { debuglog } from 'node:util';
 import type { Config } from './config';
 import type { AppStatus, BacklogSelection, BridgeTask, DotAttachment, InboundJob, LocalFile, RetryStatus, WeixinItem } from './types';
 import { countBacklog, discardHeldContent, isHeld, manageBacklog } from './backlog';
@@ -276,6 +277,7 @@ export class Bridge {
       } catch (error) {
         if (signal?.aborted) return;
         if (error instanceof DotAccessError) throw error;
+        debuglog('wechat-dot-controls')('%s: %s', action.kind, (error as Error).message);
         text = ['screen', 'grid', 'original'].includes(action.kind) ? '暂时看不到画面，发「看画面」获取可选操作，或发「打开操作页」。'
           : /画面变了|找不到原卡片/.test((error as Error).message) ? (error as Error).message : '操作结果未确认，没有重复操作。' + seeScreen;
       }
