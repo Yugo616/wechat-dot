@@ -44,6 +44,25 @@ async function fixture(manual = false) {
 
 test('manual extension worker starts normally without the debugger API', async () => { await fixture(true); });
 
+test('a reply sheet uses the bound top frame and keeps working without worker fonts', async () => {
+  const f = await fixture();
+  const url = defaults.dot.homeUrl;
+  await f.request('bind');
+  const task = { title: '选择文件', controls: [{ label: '预览', key: 'preview', kind: 'button' }] };
+  f.api.scripting.executeScript = async () => [{ result: task }];
+  f.api.tabs.sendMessage = async (tabId: number, message: any, options: any) => {
+    assert.equal(tabId, 1); assert.equal(options.frameId, 0);
+    assert.equal(message.url, url); assert.equal(message.kind, 'sheet');
+    assert.equal(message.title, task.title); assert.equal(message.controls[0].label, '预览');
+    return { image: 'jpeg' };
+  };
+  const screen = () => f.request('chat', { url, request: { kind: 'screen' } });
+  assert.equal((await screen()).image, 'jpeg');
+  f.api.tabs.sendMessage = async () => ({ error: '页面已切换' });
+  await assert.rejects(screen(), /页面已切换/);
+  await f.request('unbind');
+});
+
 test('a link pins its root even between released control sessions and opens the original dot path', async () => {
   const f = await fixture(); await f.request('bind');
   await f.request('start', { url: defaults.dot.homeUrl + 'dots/home' });

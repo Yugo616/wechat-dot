@@ -2,9 +2,8 @@ import { config } from './config';
 import { dotPageAction, pageResult } from '../dot/page';
 import { markDedicatedPage } from '../dot/page-identity';
 import { RemoteBrowserControl } from './remote';
-import { chatControls, clearGrid, drawGrid, matchesGrid } from './chat-controls';
-import { replySheet } from './chat-image';
-import type { ChatAction } from '../remote/types';
+import { chatControls } from './chat-controls';
+import type { ChatAction, ChatResult } from '../remote/types';
 
 let socket: WebSocket | undefined;
 let connecting: Promise<void> | undefined;
@@ -15,8 +14,9 @@ const remote = config.browser === 'extension' ? undefined : new RemoteBrowserCon
   if (sessionId && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.dialog', params: { open, sessionId } }));
 });
 let binding: { id: string; tabId: number; url?: string } | undefined, controlId: string | undefined, remoteEpoch = 0;
+let gridKey: string | undefined;
 function unbind(reason: string): Promise<void> {
-  clearGrid();
+  gridKey = undefined;
   const previous = binding; binding = undefined; controlId = undefined; remoteEpoch++;
   if (previous && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.bindingClosed', params: { reason, bindingId: previous.id } }));
   return remote?.stop(reason, false) ?? Promise.resolve();
@@ -70,7 +70,16 @@ async function handle(action: string, args: any): Promise<any> {
         if (response.result?.error) throw new Error(response.result.error);
         return response.result;
       };
-      if (request.kind !== 'point' && request.kind !== 'drag') clearGrid();
+      // The isolated page has access to system fonts even where the extension
+      // service worker cannot draw text. Never send the frame to a child tab.
+      const render = async (message: object): Promise<ChatResult & { matches?: boolean }> => {
+        const result = await chrome.tabs.sendMessage(current.tabId, { ...message, url: args.url }, { frameId: 0 });
+        if (binding !== current || epoch !== remoteEpoch || controlId) throw new Error('连接已变化。');
+        if (result?.error || !result) throw new Error(result?.error || '画面已变化。');
+        return result;
+      };
+      const previousKey = gridKey;
+      gridKey = undefined;
       if (request.kind === 'choice') return run(request);
       if (request.kind === 'grid' || request.kind === 'point' || request.kind === 'drag') {
         const ensureCurrent = async () => {
@@ -82,7 +91,7 @@ async function handle(action: string, args: any): Promise<any> {
           await remote.start(current.tabId);
           if (request.kind === 'point' || request.kind === 'drag') {
             const frame = await remote.frame();
-            if (!await matchesGrid(frame, request)) throw new Error('画面变了，请发「看网格」刷新。');
+            if (previousKey !== request.key || !(await render({ kind: 'match-grid', frame, request })).matches) throw new Error('画面变了，请发「看网格」刷新。');
             await ensureCurrent();
             await remote.input(request.kind === 'point' ? { kind: 'click', ...request.from }
               : { kind: 'drag', ...request.from, toX: request.to.x, toY: request.to.y });
@@ -90,7 +99,9 @@ async function handle(action: string, args: any): Promise<any> {
           await new Promise(resolve => setTimeout(resolve, config.remote.settleMs));
           const frame = await remote.frame();
           await ensureCurrent();
-          return await drawGrid(frame, config.remote);
+          const result = await render({ kind: 'grid', frame, config: config.remote });
+          gridKey = result.grid?.key;
+          return result;
         } finally { await remote.stop('released', false); }
       }
       if (request.kind !== 'screen' && request.kind !== 'original') {
@@ -100,8 +111,7 @@ async function handle(action: string, args: any): Promise<any> {
       if (request.kind !== 'original') {
         const card = await run({ kind: 'screen' });
         if (card?.controls?.length) {
-          const image = await replySheet(card.title, card.controls, config.remote.imageMaxWidth);
-          if (binding !== current || epoch !== remoteEpoch || controlId) throw new Error('连接已变化。');
+          const { image } = await render({ kind: 'sheet', title: card.title, controls: card.controls, maxWidth: config.remote.imageMaxWidth });
           return { image, controls: card.controls, title: card.title };
         }
       }
@@ -123,7 +133,7 @@ async function handle(action: string, args: any): Promise<any> {
       const tab = await chrome.tabs.get(current.tabId);
       if (!tab.url?.startsWith(new URL(config.homeUrl).origin + '/')) { await unbind('page-changed'); throw new Error('dot 页面已变化。'); }
       if (typeof args.url !== 'string' || new URL(args.url).origin !== new URL(config.homeUrl).origin) throw new Error('dot 地址无效。');
-      clearGrid();
+      gridKey = undefined;
       current.url = args.url;
       if (tab.url !== args.url) { await chrome.tabs.update(tab.id!, { url: args.url }); await dotTab(); }
       if (epoch !== remoteEpoch || binding !== current || controlId !== args.sessionId) throw new Error('操作页已结束。');

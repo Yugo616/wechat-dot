@@ -53,9 +53,11 @@ try {
   if (!external) {
     await dot.showConversation(false);
     await dot.window.hide();
+    progress('reading WeChat reply sheet while minimized');
     const shot = await dot.interact({ kind: 'screen' });
     assert.equal(shot.title, '选择导出格式');
     if (process.env.WECHAT_DOT_CARD_SCREENSHOT) await writeFile(process.env.WECHAT_DOT_CARD_SCREENSHOT, Buffer.from(shot.image, 'base64'));
+    progress('reading original image while minimized');
     const original = await dot.interact({ kind: 'original' });
     assert.ok(original.image.startsWith('/9j/') && original.image !== shot.image);
     assert.ok(shot.image.startsWith('/9j/')); assert.ok(shot.controls.some(c => c.label === '导出为 PDF'));
@@ -80,6 +82,7 @@ try {
     await dot.interact({ kind: 'fill', key: field.key, text: '备注' });
     await wait(() => events.some(e => e.kind === 'text' && e.value === '备注'), 'WeChat fill failed');
     assert.ok(!events.some(e => e.value === 'private'));
+    progress('reading WeChat grid');
     let grid = await dot.interact({ kind: 'grid' });
     assert.ok(grid.grid?.key && grid.image.startsWith('/9j/'));
     const cell = { x: 130 / grid.grid.width, y: 125 / grid.grid.height };
