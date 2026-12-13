@@ -3,6 +3,7 @@ import { dotPageAction, pageResult } from '../dot/page';
 import { markDedicatedPage } from '../dot/page-identity';
 import { RemoteBrowserControl } from './remote';
 import { chatControls, clearGrid, drawGrid, matchesGrid } from './chat-controls';
+import { replySheet } from './chat-image';
 import type { ChatAction } from '../remote/types';
 
 let socket: WebSocket | undefined;
@@ -13,7 +14,7 @@ const remote = config.browser === 'extension' ? undefined : new RemoteBrowserCon
 }, (open, sessionId) => {
   if (sessionId && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.dialog', params: { open, sessionId } }));
 });
-let binding: { id: string; tabId: number } | undefined, controlId: string | undefined, remoteEpoch = 0;
+let binding: { id: string; tabId: number; url?: string } | undefined, controlId: string | undefined, remoteEpoch = 0;
 function unbind(reason: string): Promise<void> {
   clearGrid();
   const previous = binding; binding = undefined; controlId = undefined; remoteEpoch++;
@@ -58,17 +59,18 @@ async function handle(action: string, args: any): Promise<any> {
     if (args.operation === 'chat') {
       const current = binding, epoch = remoteEpoch, request: ChatAction = args.request;
       if (controlId || new URL(args.url).origin !== new URL(config.homeUrl).origin) throw new Error('操作页正在使用。');
-      if (['screen', 'grid', 'choice', 'next', 'previous'].includes(request.kind) && (await chrome.tabs.get(current.tabId)).url !== args.url) {
+      if (['screen', 'grid', 'original', 'choice', 'next', 'previous'].includes(request.kind) && (await chrome.tabs.get(current.tabId)).url !== args.url) {
         await chrome.tabs.update(current.tabId, { url: args.url });
         await dotTab();
         await new Promise(resolve => setTimeout(resolve, config.remote.settleMs));
       }
       const run = async (input: Parameters<typeof chatControls>[0]) => {
-        if (input.kind !== 'clear' && (binding !== current || epoch !== remoteEpoch || controlId)) throw new Error('连接已变化。');
+        if (binding !== current || epoch !== remoteEpoch || controlId) throw new Error('连接已变化。');
         const [response] = await chrome.scripting.executeScript({ target: { tabId: current.tabId }, func: chatControls, args: [input, args.url, config.remote.maxControls] });
         if (response.result?.error) throw new Error(response.result.error);
         return response.result;
       };
+      if (request.kind !== 'point' && request.kind !== 'drag') clearGrid();
       if (request.kind === 'choice') return run(request);
       if (request.kind === 'grid' || request.kind === 'point' || request.kind === 'drag') {
         const ensureCurrent = async () => {
@@ -91,17 +93,24 @@ async function handle(action: string, args: any): Promise<any> {
           return await drawGrid(frame, config.remote);
         } finally { await remote.stop('released', false); }
       }
-      if (request.kind !== 'screen') await run(request);
-      await new Promise(resolve => setTimeout(resolve, config.remote.settleMs));
+      if (request.kind !== 'screen' && request.kind !== 'original') {
+        await run(request);
+        await new Promise(resolve => setTimeout(resolve, config.remote.settleMs));
+      }
+      if (request.kind !== 'original') {
+        const card = await run({ kind: 'screen' });
+        if (card?.controls?.length) {
+          const image = await replySheet(card.title, card.controls, config.remote.imageMaxWidth);
+          if (binding !== current || epoch !== remoteEpoch || controlId) throw new Error('连接已变化。');
+          return { image, controls: card.controls, title: card.title };
+        }
+      }
       try {
-        const result = await run({ kind: 'screen' });
-        if (!result || epoch !== remoteEpoch) throw new Error('请重新查看画面。');
         await remote.start(current.tabId);
         const frame = await remote.frame();
         if (binding !== current || epoch !== remoteEpoch || (await chrome.tabs.get(current.tabId)).url !== args.url) throw new Error('连接已变化。');
-        return { image: frame.image, controls: result.controls };
+        return { image: frame.image, controls: [] };
       } finally {
-        await run({ kind: 'clear' }).catch(() => {});
         await remote.stop('released', false);
       }
     }
@@ -114,6 +123,8 @@ async function handle(action: string, args: any): Promise<any> {
       const tab = await chrome.tabs.get(current.tabId);
       if (!tab.url?.startsWith(new URL(config.homeUrl).origin + '/')) { await unbind('page-changed'); throw new Error('dot 页面已变化。'); }
       if (typeof args.url !== 'string' || new URL(args.url).origin !== new URL(config.homeUrl).origin) throw new Error('dot 地址无效。');
+      clearGrid();
+      current.url = args.url;
       if (tab.url !== args.url) { await chrome.tabs.update(tab.id!, { url: args.url }); await dotTab(); }
       if (epoch !== remoteEpoch || binding !== current || controlId !== args.sessionId) throw new Error('操作页已结束。');
       return remote.start(current.tabId, args.sessionId);
@@ -122,8 +133,30 @@ async function handle(action: string, args: any): Promise<any> {
     // Invoke immediately: the driver captures the generation before queuing work.
     // In particular, stop must never wait behind a slow screenshot or input.
     switch (args.operation) {
-      case 'frame': return remote.frame();
-      case 'input': return remote.input(args.input);
+      case 'frame': {
+        const frame = await remote.frame();
+        const current = binding;
+        if (frame.dialog || frame.fileChooser || !current?.url || frame.tabId !== current.tabId) return frame;
+        const [result] = await chrome.scripting.executeScript({ target: { tabId: current.tabId }, func: chatControls,
+          args: [{ kind: 'screen' }, current.url, config.remote.maxControls] }).catch(() => []);
+        const task = result?.result;
+        if (task?.controls && current === binding && controlId === args.sessionId) {
+          const buttons = task.controls.filter(c => c.kind === 'button');
+          const unique = new Set(buttons.map(c => c.label)).size === buttons.length;
+          frame.task = { title: task.title, editing: task.editing, controls: unique ? buttons : [] };
+        }
+        return frame;
+      }
+      case 'input': {
+        if (args.input?.kind !== 'control') return remote.input(args.input);
+        const current = binding;
+        if (!current.url || args.input.tabId !== current.tabId || typeof args.input.key !== 'string') throw new Error('请重新选择。');
+        const [result] = await chrome.scripting.executeScript({ target: { tabId: current.tabId }, func: chatControls,
+          args: [{ kind: 'locate', key: args.input.key }, current.url, config.remote.maxControls] });
+        const point = result.result;
+        if (current !== binding || controlId !== args.sessionId || point?.x == null || point.y == null) throw new Error('页面已变化，请重新选择。');
+        return remote.input({ kind: 'click', x: point.x, y: point.y, tabId: current.tabId });
+      }
       case 'upload-ready': return remote.prepareUpload();
       case 'upload': return remote.upload(args.files);
       default: throw new Error('未知的远程操作。');

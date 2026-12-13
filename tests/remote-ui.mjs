@@ -26,7 +26,7 @@ const server = createServer(async (req, res) => {
   if (req.url === '/seen') { loads++; return res.end('{}'); }
   res.setHeader('Content-Type', 'text/html');
   res.end(`<!doctype html><meta charset="utf-8"><title>dot · 测试卡片</title><style>body{font:18px system-ui;background:#f9f8f4;color:#252823;padding:20px}button,textarea,input{position:absolute;left:30px;box-sizing:border-box;width:260px}h2{margin:0}button{top:100px;height:50px;border:1px solid #bac9be;border-radius:8px;background:#e1eee5}textarea{top:170px;height:70px}input{top:270px}p{margin-top:320px}</style>
-  <h2>选择这次旅行的目的地</h2><div data-message-id="card"><button onclick="report({kind:event.isTrusted?'choice':'inline',trusted:event.isTrusted})">香港</button></div>
+  <h2>选择导出格式</h2><div data-message-id="card"><button onclick="report({kind:event.isTrusted?'choice':'inline',trusted:event.isTrusted});if(!event.isTrusted){document.querySelector('h2').textContent='导出文档';this.textContent='重新选择格式'}">导出为 PDF</button></div>
   <textarea id="notes" placeholder="其他要求" oninput="report({kind:'text',value:this.value})"></textarea>
   <div id="prompt-textarea" contenteditable="true"></div>
   <button style="top:100px;left:305px;width:100px" onclick="report({kind:'confirm',value:confirm('继续操作吗？')})">确认</button>
@@ -53,15 +53,24 @@ try {
     await dot.showConversation(false);
     await dot.window.hide();
     const shot = await dot.interact({ kind: 'screen' });
-    assert.ok(shot.image.startsWith('/9j/')); assert.ok(shot.controls.some(c => c.label === '香港'));
+    assert.equal(shot.title, '选择导出格式');
+    if (process.env.WECHAT_DOT_CARD_SCREENSHOT) await writeFile(process.env.WECHAT_DOT_CARD_SCREENSHOT, Buffer.from(shot.image, 'base64'));
+    const original = await dot.interact({ kind: 'original' });
+    assert.ok(original.image.startsWith('/9j/') && original.image !== shot.image);
+    assert.ok(shot.image.startsWith('/9j/')); assert.ok(shot.controls.some(c => c.label === '导出为 PDF'));
     const jpeg = Buffer.from(shot.image, 'base64');
     const header = jpeg.indexOf(Buffer.from([0xff, 0xc0]));
     assert.ok(header >= 0 && jpeg.readUInt16BE(header + 7) <= config.dot.remote.imageMaxWidth);
     assert.equal(dot.remoteActive, false);
-    const choice = { kind: 'choice', messageId: 'card', label: '香港' };
+    const choice = { kind: 'choice', messageId: 'card', label: '导出为 PDF' };
     await assert.rejects(dot.interact({ ...choice, messageId: 'old-card' }));
     await dot.interact(choice);
     await wait(() => events.some(e => e.kind === 'inline'), 'WeChat option failed');
+    const changed = await dot.interact({kind:'screen'});
+    assert.equal(changed.title, '导出文档');
+    assert.equal(changed.controls[0].label, '重新选择格式');
+    assert.notEqual(changed.controls[0].key, shot.controls[0].key);
+    await assert.rejects(dot.interact({kind:'click',key:shot.controls[0].key}), /画面变了/);
     const field = shot.controls.find(c => c.kind === 'field');
     await assert.rejects(dot.interact({ kind: 'fill', key: 'stale', text: 'private' }));
     await dot.interact({ kind: 'fill', key: field.key, text: '备注' });
@@ -93,8 +102,14 @@ try {
   phone = await chromium.launch({ executablePath: join(data, 'Browser Runtime', `${target.platform}-${config.dot.runtime.version}`, target.executable), headless: true });
   const context = await phone.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   const page = await context.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
+  if (!external) {
+    page.on('response', r => { if (!r.ok()) progress('test API ' + new URL(r.url()).pathname + ' ' + r.status()); });
+    dot.on('remote-ended', reason => progress('session ' + reason));
+  }
   await wait(async () => { try { return (await fetch(new URL(link).origin)).ok; } catch { return false; } }, 'external page did not become reachable', 30000);
-  await page.goto(link); if (external) progress('phone page loaded'); await page.locator('#screen').waitFor({ state: 'visible', timeout: 30000 });
+  await page.goto(link); if (external) progress('phone page loaded');
+  await page.locator('#choices button').first().waitFor({ state: 'visible', timeout: 30000 });
+  assert.equal(await page.locator('#screen').isVisible(), false, 'direct choices come first');
   if (external) progress('phone frame visible');
   assert.equal(await dot.window.url(), dot.profile.url, 'phone must show the original dot rather than the browser home page');
   assert.equal(new URL(page.url()).hash, '', 'phone does not retain the access token in visible URL');
@@ -115,7 +130,18 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
     await page.setViewportSize({ width: 390, height: 844 });
   }
+  if (process.env.WECHAT_DOT_TASK_SCREENSHOT) await page.locator('#task').screenshot({ path: process.env.WECHAT_DOT_TASK_SCREENSHOT });
+  await page.getByRole('button', {name: external ? '导出为 PDF' : '重新选择格式', exact: true}).click();
+  await wait(() => events.some(e => e.kind === 'choice' && e.trusted), 'direct phone button failed');
+  await page.locator('#preview').click();
+  await page.locator('#screen').waitFor({state:'visible'});
   const normal = await page.locator('#screen').boundingBox();
+  if (!external) {
+    assert.equal(await page.locator('#drag').isVisible(), false);
+    await page.locator('#more').click(); await page.locator('#drag').waitFor({state:'visible'});
+    await page.locator('#more').click();
+  }
+  events.length = 0;
   await page.locator('#zoom').click();
   assert.ok((await page.locator('#screen').boundingBox()).width > normal.width);
   await click(130, 125); await wait(() => events.some(e => e.kind === 'choice' && e.trusted), 'phone choice did not reach original card');
@@ -127,6 +153,8 @@ try {
     progress('answering dialog');
     await page.locator('#dialogYes').click();
     await wait(() => events.some(e => e.kind === 'confirm' && e.value), 'modal confirmation failed');
+    await page.locator('#dialog').waitFor({ state: 'hidden' });
+    progress('dialog dismissed');
   }
   let releaseFocus, sawFocus;
   const focusing = new Promise(resolve => { sawFocus = resolve; }), heldFocus = new Promise(resolve => { releaseFocus = resolve; });
@@ -140,6 +168,7 @@ try {
     if (!frameHeld && events.some(e => e.kind === 'text')) { frameHeld = true; sawFrame(); await heldFrame; }
     await route.continue();
   });
+  await page.locator('#text').waitFor({ state: 'visible', timeout: config.remote.requestTimeoutMs });
   await page.locator('#text').fill('中文输入，保留原卡片'); await page.locator('#send').click();
   await wait(() => events.some(e => e.kind === 'text' && e.value === '中文输入，保留原卡片'), 'phone text failed');
   await frameStarted;
@@ -164,10 +193,12 @@ try {
   await page.locator('#resume').waitFor({ state: 'visible', timeout: config.dot.remote.leaseMs + config.remote.requestTimeoutMs + 5000 });
   await page.locator('#end').click(); assert.doesNotMatch(await page.locator('#status').textContent(), /操作已结束/, 'failed close must not claim confirmation');
   await context.setOffline(false); await page.locator('#resume').click();
+  await page.locator('#preview').click();
   await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('已连接'));
   assert.equal(events.filter(e => e.kind === 'choice').length, 1, 'network recovery must not replay input');
-  await page.reload(); await page.locator('#resume, #screen').filter({ visible: true }).first().waitFor();
+  await page.reload(); await page.locator('#resume, #screen, #preview').filter({ visible: true }).first().waitFor();
   if (await page.locator('#resume').isVisible()) await page.locator('#resume').click();
+  await page.locator('#preview').click();
   await page.locator('#screen').waitFor({ state: 'visible' });
   await page.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
   await page.locator('#resume').waitFor({ state: 'visible' });

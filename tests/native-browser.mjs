@@ -93,7 +93,7 @@ try {
   const ordinary = nativeSends.length;
   messages.push({ id: 'cities', account_user_id: 'dot-member', content: { elicitation: { options: ['香港', '上海'] } } });
   await waitFor(() => sent.length === 8, 'Missing WeChat menu');
-  assert.match(sent.at(-1).item_list[0].text_item.text, /1.*香港[\s\S]*2.*上海/);
+  assert.match(sent.at(-1).item_list[0].text_item.text, /香港.*选1[\s\S]*上海.*选2/);
   enqueue('choose', [{ type: 1, text_item: { text: '选1' } }]);
   await waitFor(() => sent.length === 9, 'No choice feedback');
   assert.match(sent.at(-1).item_list[0].text_item.text, /已点击.*香港/);

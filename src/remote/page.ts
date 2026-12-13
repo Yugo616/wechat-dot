@@ -4,35 +4,44 @@ export const remotePage = String.raw`<!doctype html>
 <title>dot 操作页</title><style>
 :root{color-scheme:light dark;--ink:#162722;--paper:#fff;--surface:#f1f5f3;--border:#dce4e0;--muted:#596a64;--accent:#176d54;--light:#e4f6ed}
 *{box-sizing:border-box}body{max-width:960px;margin:0 auto;background:var(--paper);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-header,.row,.tools{display:flex;align-items:center;gap:8px}header{padding:12px 14px}header strong{font-size:21px;letter-spacing:-.7px}header i{width:7px;height:7px;background:#b3bdb9;border-radius:50%;flex:none}body[data-live=true] i{background:#239469}
+header,.row,.tools{display:flex;align-items:center;gap:8px}header{padding:12px 16px}header strong{font-size:21px;letter-spacing:-.7px}header i{width:7px;height:7px;background:#b3bdb9;border-radius:50%;flex:none}body[data-live=true] i{background:#239469}
 #status{color:var(--muted);font-size:13px;flex:1;overflow-wrap:anywhere}
 button,select,textarea,input{font:inherit;color:inherit;border:1px solid var(--border);border-radius:9px;background:var(--paper);padding:9px 12px;min-height:42px;min-width:0}button{white-space:nowrap;cursor:pointer;touch-action:manipulation}button[disabled]{opacity:.48;cursor:default}button.primary{background:#176d54;color:white;border-color:#176d54}
 button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}button[aria-pressed=true]{background:var(--light);color:var(--accent);border-color:var(--accent)}
 #end{font-size:14px;padding:7px 14px;min-height:38px}#resume{margin:0 14px 12px}
 #tabs{display:block;width:calc(100% - 28px);margin:0 14px 12px;text-overflow:ellipsis}
-main{background:var(--surface);border-block:1px solid var(--border);max-height:65vh;overflow:auto;overscroll-behavior:contain}
+#task{padding:16px 18px 14px}h1{font-size:23px;line-height:1.32;letter-spacing:-.4px;margin:0 0 7px;overflow-wrap:anywhere}p{margin:0;color:var(--muted);font-size:14px}
+#preview{margin-top:18px;border:0;border-radius:0;border-top:1px solid var(--border);padding:14px 0 4px;font-size:14px;text-align:left;color:var(--muted);width:100%}
+#preview:after{content:'⌄';float:right;font-size:19px;line-height:16px}#preview[aria-expanded=true]:after{transform:rotate(180deg)}
+#choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:10px;margin-top:17px}
+#choices button{font-size:16px;font-weight:600;white-space:normal;overflow-wrap:anywhere;min-height:50px;background:var(--light);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 24%,transparent)}
+#choices button:active{background:var(--accent);color:var(--paper)}
+main{background:var(--surface);border:1px solid var(--border);border-radius:12px;max-height:60vh;overflow:auto;overscroll-behavior:contain;margin:0 14px}
+main.zoom{border-radius:0;margin:0}
 #screen{display:block;width:100%;height:auto;margin:auto;touch-action:pinch-zoom;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 main.zoom #screen{width:200%;touch-action:pan-x pinch-zoom}main.drag #screen{touch-action:pinch-zoom}
 #hint{padding:60px 18px;text-align:center;color:var(--muted)}
-footer,aside{padding:12px 14px 16px;display:grid;gap:12px}aside{background:var(--light)}
+footer,aside{padding:14px;display:grid;gap:12px}aside{background:var(--light);margin:16px;border-radius:12px}aside .row button{flex:1}aside p{color:var(--ink);font-size:17px}
 .tools{justify-content:space-between;gap:5px}.tools button{flex:1;padding:8px 4px;font-size:14px;border:1px solid transparent;background:var(--surface)}.tools button[aria-pressed=true]{color:var(--accent);background:var(--light);border-color:var(--accent)}
 textarea{display:block;flex:1;width:100%;resize:vertical;font-size:16px;line-height:22px;min-height:44px}textarea::placeholder{font-size:14px;color:var(--muted)}
-.row.entry{align-items:end}.entry button{min-height:44px}
+.row.entry{align-items:end}.entry button{min-height:44px}#keys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}#keys button{font-size:13px}
+#help{font-size:13px;line-height:1.5}#text{min-width:0}
 small{font-size:13px;color:var(--muted)}#file{width:100%;margin-top:6px}#dialogText{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 [hidden]{display:none!important}
 @media(prefers-color-scheme:dark){:root{--ink:#eef5f2;--paper:#171b1a;--surface:#262d2b;--border:#414c47;--muted:#b0bdb8;--light:#183f34;--accent:#86dbbd}}
 </style></head><body>
-<header><strong>dot</strong><i></i><span id="status" role="status">正在连接…</span><button id="end">结束</button></header>
+<header><strong>dot</strong><i></i><span id="status" role="status">正在连接…</span><button id="end">结束操作</button></header>
 <button id="resume" class="primary" hidden>继续操作</button>
 <select id="tabs" aria-label="标签页" hidden></select>
-<main id="view"><div id="hint">请保持电脑开机、联网</div><img id="screen" alt="dot 当前画面" draggable="false" hidden></main>
+<section id="task" hidden><h1 id="task-title"></h1><p id="guide"></p><div id="choices" hidden></div><button id="preview" aria-expanded="false" aria-controls="view" hidden>查看电脑画面</button></section>
 <aside id="dialog" hidden><p id="dialogText"></p><textarea id="prompt" aria-label="弹窗输入" hidden></textarea><div class="row"><button id="dialogNo">取消</button><button id="dialogYes" class="primary">确定</button></div></aside>
+<main id="view"><div id="hint">正在获取电脑上的 dot 画面…</div><img id="screen" alt="dot 当前画面" draggable="false" hidden></main>
 <footer id="tools" hidden>
-<div class="tools"><button id="back">返回</button><button id="zoom" aria-pressed="false">放大</button><button id="drag" aria-pressed="false">拖动</button><button data-key="Enter">回车</button><button id="more" aria-expanded="false" aria-controls="keys">更多</button></div>
-<div class="tools" id="keys" hidden><button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-key="Backspace">删除</button><button data-key="ArrowLeft">←</button><button data-key="ArrowRight">→</button></div>
 <div id="upload" hidden><label>选择要上传的文件<input id="file" type="file"></label></div>
-<div class="row entry"><textarea rows="1" id="text" aria-label="输入文字" placeholder="先点画面里的输入框"></textarea><button id="send" class="primary">输入</button></div>
-<small id="help">点画面操作，上下滑动翻页。输完文字后按回车提交。</small>
+<div class="row entry" id="entry" hidden><textarea rows="1" id="text" aria-label="输入文字" placeholder="写下要填入的内容"></textarea><button id="send" class="primary">填入</button></div>
+<div class="tools"><button id="zoom" aria-pressed="false">放大画面</button><button id="type" aria-expanded="false">输入文字</button><button id="more" aria-expanded="false" aria-controls="keys">更多操作</button></div>
+<div id="keys" hidden><button id="back">返回</button><button id="drag" aria-pressed="false">拖动</button><button data-key="Enter">回车</button><button data-key="Backspace">删除</button><button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-key="ArrowLeft">←</button><button data-key="ArrowRight">→</button></div>
+<small id="help">画面可以直接点，向上滑动查看更多。</small>
 </footer>
 <script>
 (()=>{'use strict';
@@ -46,7 +55,7 @@ let ready=false,closing=false,idle=0;
 function controls(){
   const enabled=ready&&lease&&!stopped&&!closing;
   document.body.dataset.live=String(Boolean(enabled));
-  document.querySelectorAll('footer button,#tabs,#file,#dialog button').forEach(button=>button.disabled=busy||!enabled);
+  document.querySelectorAll('footer button,#tabs,#file,#dialog button,#choices button,#preview').forEach(button=>button.disabled=busy||!enabled);
   $('end').disabled=closing;
 }
 const headers=()=>({Authorization:'Bearer '+token,'X-Remote-Client':client,'X-Remote-Lease':lease,'X-Remote-Frame':frameId});
@@ -54,7 +63,9 @@ async function api(path,body,extra){const abort=new AbortController(),timeout=se
 function pause(message){
   ++revision;ready=false;lease='';frame=undefined;frameId='';press=undefined;clearTimeout(timer);
   screen.hidden=true;screen.removeAttribute('src');
-  for(const id of ['tabs','tools','dialog','hint'])$(id).hidden=true;
+  for(const id of ['tabs','tools','dialog','hint','task','view'])$(id).hidden=true;
+  $('choices').replaceChildren();delete $('choices').dataset.value;delete $('guide').dataset.task;
+  $('preview').setAttribute('aria-expanded','false');$('preview').textContent='查看电脑画面';
   $('resume').hidden=stopped||closing;
   if(stopped){$('end').hidden=true;$('text').value='';$('prompt').value='';sessionStorage.removeItem('dot-token')}
   controls();say(message);
@@ -85,6 +96,12 @@ async function connect(){
   }catch(error){if(rev===revision)failed(error)}
   finally{loading=false}
 }
+function entry(show){
+  $('entry').hidden=!show;
+  $('type').textContent=show?'收起输入':'输入文字';
+  $('type').setAttribute('aria-expanded',String(show));help();
+}
+$('type').onclick=()=>{entry($('entry').hidden);if(!$('entry').hidden)$('text').focus()};
 function paint(value){
   const tabs=$('tabs'),selected=String(value.tabId),signature=JSON.stringify(value.tabs);
   if(tabs.dataset.value!==signature){
@@ -94,7 +111,34 @@ function paint(value){
     tabs.dataset.value=signature;
   }
   tabs.value=selected;tabs.hidden=value.tabs.length<2;
-  $('tools').hidden=Boolean(value.dialog);$('upload').hidden=!value.fileChooser;
+  $('task').hidden=Boolean(value.dialog);
+  const choices=$('choices'), buttons=value.task?.controls||[], direct=buttons.length>0&&buttons.length<=6&&!value.fileChooser;
+  $('task-title').textContent=value.fileChooser?'选择要上传的文件':value.task?.title||(direct?'选择一项':'点画面继续操作');
+  const signatureButtons=JSON.stringify(direct?buttons:[]);
+  const taskId=$('task-title').textContent+signatureButtons;
+  if($('guide').dataset.task!==taskId){
+    $('guide').textContent=value.fileChooser?'选好后会传到电脑上的当前页面。':direct?'直接点选，完成后点右上角「结束操作」。':'直接点画面里的按钮。看不清时可以放大。';
+    $('guide').dataset.task=taskId;
+  }
+  choices.hidden=!direct;
+  if(choices.dataset.value!==signatureButtons){
+    choices.replaceChildren(...(direct?buttons:[]).map(control=>{
+      const button=document.createElement('button');
+      button.textContent=control.label;
+      button.onclick=async()=>{
+        if(await action({kind:'control',key:control.key})&&ready&&!frame?.dialog&&$('guide').dataset.task===taskId){
+          $('guide').textContent='已点选「'+control.label+'」。';
+        }
+      };
+      return button;
+    }));
+    choices.dataset.value=signatureButtons;
+  }
+  $('preview').hidden=!direct;
+  const showOriginal=!direct||$('preview').getAttribute('aria-expanded')==='true';
+  $('view').hidden=Boolean(value.dialog)||!showOriginal;
+  if(value.task?.editing&&!frame?.task?.editing)entry(true);
+  $('tools').hidden=Boolean(value.dialog)||!showOriginal;$('upload').hidden=!value.fileChooser;
   $('dialog').hidden=!value.dialog;
   if(value.dialog){
     $('dialogText').textContent=value.dialog.message;
@@ -114,7 +158,7 @@ async function refresh(){
     if(current!==lease||rev!==revision||closing||stopped)return;
     idle=value.image||busy||!ready||value.dialog||value.fileChooser?0:idle+1;
     if(value.image){screen.src='data:image/jpeg;base64,'+value.image;frameId=value.frameId||'';delete value.image}
-    frame=value;paint(value);
+    paint(value);frame=value;
     lastFrameAt=Date.now();ready=true;controls();
     if(!busy)say('已连接');
     return true;
@@ -142,15 +186,23 @@ async function action(input,file){
   }
   return success;
 }
+$('preview').onclick=()=>{
+  const open=$('preview').getAttribute('aria-expanded')!=='true';
+  $('preview').setAttribute('aria-expanded',String(open));
+  $('preview').textContent=open?'收起电脑画面':'查看电脑画面';
+  $('view').hidden=$('tools').hidden=!open;
+};
 $('zoom').onclick=()=>{
   const zoom=$('view').classList.toggle('zoom');
-  $('zoom').textContent=zoom?'还原':'放大';$('zoom').setAttribute('aria-pressed',String(zoom));help();
+  $('zoom').textContent=zoom?'还原画面':'放大画面';$('zoom').setAttribute('aria-pressed',String(zoom));help();
 };
 $('more').onclick=()=>{
   $('keys').hidden=!$('keys').hidden;$('more').setAttribute('aria-expanded',String(!$('keys').hidden));
+  $('more').textContent=$('keys').hidden?'更多操作':'收起操作';
+  if($('keys').hidden&&drag)$('drag').click();
 };
 function help(){
-  $('help').textContent=drag?'拖动已开启，按住画面中的目标移动。再点「拖动」关闭。':$('view').classList.contains('zoom')?'左右滑动平移，上下滑动翻页。点「还原」查看全屏。':'点画面操作，上下滑动翻页。输完文字后按回车提交。';
+  $('help').textContent=drag?'按住画面中的目标移动。点「拖动」关闭。':!$('entry').hidden?'先点画面里的输入框，再在这里写字并点「填入」。':$('view').classList.contains('zoom')?'左右滑动平移，上下滑动翻页。':'画面可以直接点，向上滑动查看更多。';
 }
 function point(event){const box=screen.getBoundingClientRect();return{x:Math.max(0,Math.min(1,(event.clientX-box.left)/box.width)),y:Math.max(0,Math.min(1,(event.clientY-box.top)/box.height))}}
 screen.addEventListener('pointerdown',event=>{if(!event.isPrimary){press=undefined;return}if(!ready||busy||!lease||frame?.dialog)return;press={...point(event),clientX:event.clientX,clientY:event.clientY};screen.setPointerCapture(event.pointerId);event.preventDefault()});

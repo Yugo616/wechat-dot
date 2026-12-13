@@ -73,10 +73,13 @@ export class RemoteBrowserControl {
     this.alive(generation);
     const sent = this.api.debugger.sendCommand(target, method, params);
     // Chrome may hold the click response until the dialog it opened is closed.
-    let opened!: () => void;
-    const result = method.startsWith('Input.dispatch')
-      ? await Promise.race([sent, new Promise<void>(resolve => { this.modalOpened.add(opened = resolve); })]).finally(() => this.modalOpened.delete(opened))
-      : await sent;
+    let result;
+    if (method.startsWith('Input.dispatch')) {
+      let opened!: () => void;
+      const dialog = new Promise<void>(resolve => { opened = resolve; this.modalOpened.add(resolve); });
+      try { result = await Promise.race([sent, dialog]); }
+      finally { this.modalOpened.delete(opened); }
+    } else result = await sent;
     this.alive(generation);
     return result;
   }
@@ -180,7 +183,10 @@ export class RemoteBrowserControl {
       if (input.kind === 'back') { await this.api.tabs.goBack(id); return; }
       if (input.kind === 'dialog') {
         if (!this.dialog || this.dialog.target.tabId !== id || typeof input.accept !== 'boolean' || input.text !== undefined && typeof input.text !== 'string') throw new Error('这个弹窗已结束，请刷新画面。');
-        await this.command(this.dialog.target, 'Page.handleJavaScriptDialog', { accept: input.accept, promptText: input.text }, generation); this.dialog = undefined; return;
+        const dialog = this.dialog;
+        await this.command(dialog.target, 'Page.handleJavaScriptDialog', { accept: input.accept, ...(dialog.type === 'prompt' ? { promptText: input.text } : {}) }, generation);
+        if (this.dialog === dialog) { this.dialog = undefined; this.modal(false, this.sessionId); }
+        return;
       }
       if (!['click', 'drag', 'scroll'].includes(input.kind)) throw new Error('无法识别这个操作。');
       const point = input as Extract<RemoteInput, { kind: 'click' | 'drag' | 'scroll' }>;

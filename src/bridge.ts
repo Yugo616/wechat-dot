@@ -270,13 +270,13 @@ export class Bridge {
         if (result.image) {
           file = await this.media.save(this.store.data.weixin!.botId + ':' + id, 'dot.jpg', Buffer.from(result.image, 'base64'), 'image/jpeg');
           this.chat.stage(id, result.controls, result.grid);
-          text = screenText(result.controls, this.config.weixin.maxTextLength, result.grid);
+          text = screenText(result.controls, this.config.weixin.maxTextLength, result.grid, result.title);
         } else text = action.kind === 'choice' ? `已点击「${action.label}」。` : '已操作。';
         this.workers.get('dotReceive')?.notify();
       } catch (error) {
         if (signal?.aborted) return;
         if (error instanceof DotAccessError) throw error;
-        text = action.kind === 'screen' || action.kind === 'grid' ? '暂时看不到画面，请稍后重试或发「打开操作页」。'
+        text = ['screen', 'grid', 'original'].includes(action.kind) ? '暂时看不到画面，发「看画面」获取可选操作，或发「打开操作页」。'
           : /画面变了|找不到原卡片/.test((error as Error).message) ? (error as Error).message : '操作结果未确认，没有重复操作。' + seeScreen;
       }
     }

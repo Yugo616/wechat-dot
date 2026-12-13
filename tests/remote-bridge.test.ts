@@ -10,7 +10,24 @@ import { DotRemoteBusyError } from '../src/dot/client';
 import { normalizeDotMessage } from '../src/dot/protocol';
 import { acceptDot, expireBacklog } from '../src/queue';
 import { manageBacklog } from '../src/backlog';
-import { ChatMenu } from '../src/remote/chat';
+import { cardText, ChatMenu, screenText } from '../src/remote/chat';
+
+test('WeChat tells people exactly what to type and keeps the raw view separate', () => {
+  const menu = new ChatMenu(defaults.storage.maxBacklogAgeMs);
+  const options = ['香港', '上海'];
+  const text = cardText({ kind: 'card', options }, defaults.weixin.maxTextLength);
+  assert.match(text, /香港.*选1/);
+  assert.match(text, /上海.*选2/);
+  assert.ok(!text.includes('网格'));
+  const controls = [{ label: '香港', key: 'hk', kind: 'button' as const }, { label: '备注', key: 'note', kind: 'field' as const }];
+  const steps = screenText(controls, defaults.weixin.maxTextLength);
+  assert.match(steps, /香港.*点1/); assert.match(steps, /备注.*填2 /);
+  assert.ok(!steps.includes('网格'));
+  assert.deepEqual(menu.parse('看原图'), {kind:'original'});
+  assert.equal(menu.parse('我想看原图'), undefined);
+  menu.delivered('interaction:travel', options);
+  assert.equal(menu.parse('香港'), undefined, 'ordinary words must not trigger clicks');
+});
 
 test('grid actions require a delivered frame, use cell centers, and expire after one use', () => {
   const menu = new ChatMenu(defaults.storage.maxBacklogAgeMs);
@@ -127,7 +144,7 @@ test('WeChat card choices stay in chat, never open a tunnel and never replay a c
   await acceptDot(store, [{ ...raw('choose'), message_metadata: { option_picker: { options: [{ label: '香港', value: 'internal' }, { label: '上海' }] } } }], members);
   const signal = new AbortController().signal;
   await (bridge as any).deliver(signal);
-  assert.match(messages[0], /1.*香港[\s\S]*2.*上海[\s\S]*选2/);
+  assert.match(messages[0], /香港.*选1[\s\S]*上海.*选2/);
   assert.doesNotMatch(messages[0], /internal|http/); assert.equal(links, 0);
   await store.update(s => { s.inbound = ['2', '选2'].map((text, i) => ({ id: String(i), phase: 'pending', message: { item_list: [{ text_item: { text } }] } })); });
   await (bridge as any).submit(); await (bridge as any).submit(); await (bridge as any).submit();

@@ -1,24 +1,25 @@
 import type { ChatAction, ChatControl, ChatGrid } from './types';
 import type { DotMessage } from '../types';
 
-export const seeScreen = '发「看画面」查看按钮和输入框，或发「打开操作页」直接操作。';
+export const seeScreen = '回复「看画面」查看可选操作。';
+
+export const replyCode = (control: ChatControl, index: number) => control.kind === 'field' ? '填' + (index + 1) + ' 内容' : '点' + (index + 1);
 
 export function cardText(interaction: NonNullable<DotMessage['interactive']>, limit: number): string {
-  const lines = interaction.options?.map((label, index) => (index + 1) + '. ' + label.replace(/\s+/g, ' '));
+  const lines = interaction.options?.map((label, index) => label.replace(/\s+/g, ' ') + '　回复「选' + (index + 1) + '」');
   if (lines?.length) {
-    const text = lines.join('\n') + '\n回复「选' + Math.min(2, lines.length) + '」选择，或发「看画面」。';
+    const text = '选一个回复即可\n' + lines.join('\n');
     if (text.length <= limit) return text;
   }
   return (interaction.kind === 'browser' ? 'dot 需要你操作浏览器。' : 'dot 有一张互动卡片。') + '\n' + seeScreen;
 }
 
-export function screenText(controls: ChatControl[], limit: number, grid?: ChatGrid): string {
-  if (grid) return '回复「点B3」点格子中心，或「拖B3到D4」。画面变化后发「看网格」刷新。';
-  const button = controls.findIndex(c => c.kind === 'button'), field = controls.findIndex(c => c.kind === 'field');
-  const hints = [button >= 0 && '点' + (button + 1), field >= 0 && '填' + (field + 1) + ' 内容', '上一屏', '下一屏'].filter(Boolean);
-  const help = '回复「' + hints.join('」「') + '」。没有编号或需要拖动时发「看网格」。';
-  const lines = controls.map((c, i) => (i + 1) + '. ' + c.label).join('\n');
-  return lines && lines.length + help.length < limit ? lines + '\n' + help : help;
+export function screenText(controls: ChatControl[], limit: number, grid?: ChatGrid, title?: string): string {
+  if (grid) return '先看上方字母，再看左侧数字。回复「点B3」点击格子中心，或「拖B3到D4」拖动。';
+  if (!controls.length) return '回复「打开操作页」直接点选，或发「看网格」按坐标操作。';
+  const lines = controls.map((c, i) => c.label + '　回复「' + replyCode(c, i) + '」');
+  const text = [title, ...lines, '回复「看原图」查看完整页面。'].filter(Boolean).join('\n');
+  return text.length <= limit ? text : '按图中提示回复，或发「看原图」查看完整页面。';
 }
 
 // Only the last delivered card and last delivered screenshot are actionable.
@@ -41,6 +42,7 @@ export class ChatMenu {
   }
   parse(text: string): ChatAction | string | undefined {
     if (text === '看画面') return { kind: 'screen' };
+    if (text === '看原图') return { kind: 'original' };
     if (text === '看网格') return { kind: 'grid' };
     const point = /^点\s*([A-Z]\d+)$/i.exec(text) ?? /^拖\s*([A-Z]\d+)\s*到\s*([A-Z]\d+)$/i.exec(text);
     if (point) {

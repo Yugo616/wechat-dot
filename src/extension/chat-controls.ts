@@ -1,10 +1,10 @@
 import type { ChatAction, ChatControl, ChatGrid, RemoteFrame } from '../remote/types';
 import type { Config } from '../config';
-
 import { decode, encode } from './screenshot';
 
 let lastGrid: { grid: ChatGrid; tabId: number; pixels: ImageData } | undefined;
 export function clearGrid() { lastGrid = undefined; }
+// Only compare the cells involved. A blinking caret elsewhere is harmless.
 export async function matchesGrid(frame: RemoteFrame, action: Extract<ChatAction, { kind: 'point' | 'drag' }>) {
   const saved = lastGrid;
   clearGrid();
@@ -21,7 +21,6 @@ export async function matchesGrid(frame: RemoteFrame, action: Extract<ChatAction
   });
 }
 
-// Only the two cells involved in a drag must stay still. A blinking caret elsewhere is harmless.
 export async function drawGrid(frame: RemoteFrame, config: Config['dot']['remote']) {
   const { width, height } = frame;
   const { ctx, canvas } = await decode(frame.image);
@@ -30,40 +29,53 @@ export async function drawGrid(frame: RemoteFrame, config: Config['dot']['remote
   const rows = Math.ceil(canvas.height / cell);
   const grid = { key: crypto.randomUUID(), width, height, columns, rows };
   lastGrid = { grid, tabId: frame.tabId, pixels: ctx.getImageData(0, 0, canvas.width, canvas.height) };
-  const w = canvas.width / columns, h = canvas.height / rows;
-  ctx.font = 'bold 13px sans-serif';
-  for (let i = 0; i < columns; ++i) for (let j = 0; j < rows; ++j) {
-    const x = i * w, y = j * h;
-    ctx.strokeStyle = 'rgba(11,100,81,.5)'; ctx.strokeRect(x, y, w, h);
-    ctx.fillStyle = 'rgba(6,74,59,.86)'; ctx.fillRect(x, y, 28, 16);
-    ctx.fillStyle = 'white'; ctx.fillText(String.fromCharCode(65 + i) + (j + 1), x + 2, y + 13);
-    ctx.fillStyle = '#11805f'; ctx.fillRect(x+w/2-1, y+h/2-1, 3, 3);
+  // Keep labels outside the page, so even short buttons remain readable.
+  const left = 44, top = 124;
+  const output = new OffscreenCanvas(canvas.width, top + Math.round(canvas.height * (canvas.width - left) / canvas.width));
+  const pen = output.getContext('2d')!;
+  const w = (output.width - left) / columns, h = (output.height - top) / rows;
+  pen.fillStyle = '#f1f6f3'; pen.fillRect(0, 0, output.width, output.height);
+  pen.fillStyle = '#ffffff'; pen.fillRect(0, 0, output.width, top - 40);
+  pen.fillStyle = '#102c23'; pen.font = 'bold 26px system-ui'; pen.textBaseline = 'middle';
+  pen.fillText('在微信里回复坐标', 20, 28, output.width - 40);
+  pen.fillStyle = '#50685f'; pen.font = '20px system-ui';
+  pen.fillText('上方字母 + 左侧数字　　点击「点B3」　拖动「拖B3到D4」', 20, 61, output.width - 40);
+  pen.drawImage(canvas, left, top, output.width - left, output.height - top);
+  pen.font = 'bold 21px system-ui'; pen.textAlign = 'center'; pen.fillStyle = '#155e49';
+  pen.strokeStyle = 'rgba(32,100,81,.23)'; pen.beginPath();
+  for (let i = 0; i < columns; ++i) {
+    const x = left + i*w;
+    pen.fillText(String.fromCharCode(65 + i), x + w/2, top - 19);
+    pen.moveTo(x, top); pen.lineTo(x, output.height);
   }
-  return { controls: [], image: await encode(canvas, .88), grid };
+  for (let j = 0; j < rows; ++j) {
+    const y = top + j*h;
+    pen.fillText(String(j + 1), left/2, y + h/2);
+    pen.moveTo(left, y); pen.lineTo(output.width, y);
+  }
+  pen.stroke();
+  return { controls: [], image: await encode(output, .92), grid };
 }
 
 // Runs in the extension's isolated world, scoped to the bound dot conversation.
-export function chatControls(request: ChatAction | { kind: 'clear' }, url: string, limit: number) {
+export function chatControls(request: ChatAction | { kind: 'locate'; key: string }, url: string, limit: number) {
   const local = globalThis as typeof globalThis & {
-    wechatDotOverlay?: HTMLElement;
     wechatDotTargets?: WeakMap<Element, { key: string; label: string; parent: Element | null }>;
   };
-  local.wechatDotOverlay?.remove();
-  if (request.kind === 'clear') return;
   if (location.href !== url) return { error: '专用窗口已切换，请重新查看画面。' };
-  const root = document.querySelector('main, [role="main"]') ?? document.body;
+  const root = document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]') ?? document.querySelector('main, [role="main"]') ?? document.body;
   const targets = local.wechatDotTargets ??= new WeakMap();
   const selector = '[data-message-id],[data-message-uuid],[data-turn-id]';
   const fieldSelector = 'textarea,input:not([type]),input[type=text],input[type=search],input[type=email]';
-  const entries: { element: HTMLElement; control: ChatControl; parent: Element | null }[] = [];
+  const entries: { element: HTMLElement; control: ChatControl; parent: Element | null; rect: DOMRect }[] = [];
   for (const element of root.querySelectorAll<HTMLElement>('button,[role=button],[role=radio],[role=option],a[href],'+fieldSelector)) {
-    if (element.matches(':disabled,[readonly]') || element.closest('[inert],[hidden],[aria-disabled=true],[aria-hidden=true],nav,aside,[autocomplete="one-time-code"]')) continue;
+    if (element.matches(':disabled,[readonly]') || element.closest('[inert],[hidden],[aria-disabled=true],[aria-hidden=true],nav,aside,[autocomplete="one-time-code"],[data-testid="composer"],[role=toolbar]')) continue;
     const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
     if (!rect.width || !rect.height || style.visibility !== 'visible' || Number(style.opacity) === 0) continue;
     const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
     if (!element.contains(document.elementFromPoint(x, y))) continue;
     const field = element.matches(fieldSelector);
-    if (field && (element.id === 'prompt-textarea' || element.closest('[data-testid="composer"]'))) continue;
+    if (field && element.id === 'prompt-textarea') continue;
     const label = (element.innerText || element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.title || (field ? '输入框' : '')).replace(/\s+/g, ' ').trim();
     if (!label) continue;
     const parent = element.closest(selector);
@@ -72,7 +84,7 @@ export function chatControls(request: ChatAction | { kind: 'clear' }, url: strin
       target = { key: crypto.randomUUID(), label, parent };
       targets.set(element, target);
     }
-    entries.push({ element, parent, control: { key: target.key, label, kind: field ? 'field' : 'button' } });
+    entries.push({ element, parent, rect, control: { key: target.key, label, kind: field ? 'field' : 'button' } });
   }
   if (request.kind === 'choice') {
     const exact = entries.filter(({ control, parent }) => control.kind === 'button' && control.label === request.label.replace(/\s+/g, ' ') &&
@@ -102,18 +114,26 @@ export function chatControls(request: ChatAction | { kind: 'clear' }, url: strin
     if (scroll) scroll.scrollBy({ top: (request.kind === 'next' ? 1 : -1) * scroll.clientHeight * 0.85, behavior: 'instant' });
     return { controls: [] };
   }
-  const overlay = local.wechatDotOverlay = document.createElement('div');
-  overlay.setAttribute('aria-hidden', 'true');
-  Object.assign(overlay.style, { position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: '2147483647' });
-  const controls = entries.slice(0, limit).map(({ element, control }, index) => {
-    const rect = element.getBoundingClientRect(), badge = document.createElement('span');
-    badge.textContent = String(index + 1);
-    Object.assign(badge.style, { position: 'absolute', left: Math.max(0, rect.left - 12) + 'px', top: Math.max(0, rect.top - 12) + 'px',
-      color: 'white', background: '#14654f', border: '2px solid white', borderRadius: '14px', font: 'bold 17px/24px system-ui',
-      minWidth: '24px', padding: '0 4px', textAlign: 'center', boxSizing: 'content-box' });
-    overlay.append(badge);
-    return control;
+  if (request.kind === 'locate') {
+    const entry = entries.find(({ control }) => control.key === request.key && control.kind === 'button');
+    if (!entry) return { error: '页面已变化，请重新选择。' };
+    const rect = entry.element.getBoundingClientRect();
+    return { x: (rect.left + rect.width/2) / innerWidth, y: (rect.top + rect.height/2) / innerHeight };
+  }
+  const card = entries.filter(e => e.parent).at(-1)?.parent;
+  const relevant = entries.filter(e => !e.parent || e.parent === card);
+  const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3,legend,[role="heading"]')];
+  const heading = headings.filter(h => {
+    const rect = h.getBoundingClientRect();
+    const group = h.closest(selector);
+    return (!group || group === card) && rect.width && rect.bottom > 0 && rect.top < innerHeight && !h.closest('nav,aside,[hidden],[aria-hidden=true]');
+  }).at(-1);
+  const title = heading?.innerText.replace(/\s+/g, ' ').trim();
+  // Visual order is easier to follow than the order nested components were added.
+  relevant.sort((a, b) => {
+    const first = a.rect, second = b.rect;
+    return Math.abs(first.top - second.top) < 4 ? first.left - second.left : first.top - second.top;
   });
-  document.body.append(overlay);
-  return { controls };
+  const editing = document.activeElement?.matches(fieldSelector + ',[contenteditable=true]') ?? false;
+  return { controls: relevant.slice(0, limit).map(e => e.control), title, editing };
 }

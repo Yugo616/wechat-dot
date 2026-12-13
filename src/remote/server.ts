@@ -194,7 +194,7 @@ export class RemotePanel {
     return Buffer.concat(chunks);
   }
   private input(value: any): RemoteInput {
-    if (!value || !['click', 'drag', 'scroll', 'text', 'key', 'select-tab', 'back', 'dialog'].includes(value.kind)) throw new HttpError(400, '无法识别这个操作，请刷新画面。');
+    if (!value || !['control', 'click', 'drag', 'scroll', 'text', 'key', 'select-tab', 'back', 'dialog'].includes(value.kind)) throw new HttpError(400, '无法识别这个操作，请刷新画面。');
     return value as RemoteInput;
   }
   private action(session: Session, lease: Lease, seq: number, fingerprint: string, perform: () => Promise<void>): Promise<Result> {
