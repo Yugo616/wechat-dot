@@ -44,6 +44,32 @@ test('remote input is disabled before an explicit session and after it ends', as
   await assert.rejects(f.control.frame(), /结束|开启/);
 });
 
+test('only a minimized Windows capture restores the dedicated window, without requesting focus', async t => {
+  const f = browserFixture(); t.after(() => f.control.stop());
+  const changes: any[] = [];
+  const win = { state: 'minimized', focused: false };
+  let os = 'win';
+  f.tabs.get(1).windowId = 7;
+  Object.assign(f.api, {
+    runtime: { getPlatformInfo: async () => ({ os }) },
+    windows: {
+      get: async (id: number) => { assert.equal(id, 7); return win; },
+      update: async (id: number, patch: any) => { assert.equal(id, 7); changes.push(patch); return Object.assign(win, patch); }
+    }
+  });
+  await f.control.start(1);
+  assert.deepEqual(changes, []);
+  await f.control.frame(); await f.control.frame();
+  assert.deepEqual(changes, [{ state: 'normal', focused: false }]);
+  await f.control.stop();
+  assert.equal(win.state, 'minimized');
+  await f.control.start(1); await f.control.frame(); win.focused = true; await f.control.stop();
+  assert.equal(win.state, 'normal', 'never minimize a window the user has taken over');
+  win.focused = false; win.state = 'minimized'; os = 'mac';
+  changes.length = 0; await f.control.start(1); await f.control.frame(); await f.control.stop();
+  assert.deepEqual(changes, []);
+});
+
 test('a modal prompt uses the last frame without blocking on the frozen page', async t => {
   const f = browserFixture(); t.after(() => f.control.stop()); await f.control.start(1);
   const before = await f.control.frame();

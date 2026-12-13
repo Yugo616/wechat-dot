@@ -2,6 +2,7 @@ import type { RemoteFrame, RemoteInput } from '../remote/types';
 import { fitScreenshot } from './screenshot';
 
 type Target = { tabId: number; sessionId?: string };
+type BrowserApi = Pick<typeof chrome, 'tabs' | 'debugger'> & Partial<Pick<typeof chrome, 'windows' | 'runtime'>>;
 type Options = { homeUrl: string; leaseMs: number; imageQuality: number; imageMaxWidth: number; uploadTimeoutMs?: number };
 const keys: Record<string, [string, number]> = {
   Enter: ['Enter', 13], Backspace: ['Backspace', 8], Tab: ['Tab', 9], Escape: ['Escape', 27],
@@ -23,9 +24,10 @@ export class RemoteBrowserControl {
   private sessionId?: string;
   private uploadUntil = 0;
   private lastFrame?: RemoteFrame;
+  private captureWindow?: Promise<number | undefined>;
   private modalOpened = new Set<() => void>();
 
-  constructor(private api: Pick<typeof chrome, 'tabs' | 'debugger'>, private options: Options, private ended: (reason: string, sessionId?: string) => void = () => {},
+  constructor(private api: BrowserApi, private options: Options, private ended: (reason: string, sessionId?: string) => void = () => {},
     private modal: (open: boolean, sessionId?: string) => void = () => {}) {
     api.tabs.onCreated.addListener(tab => {
       if (this.root !== undefined && tab.id !== undefined && tab.openerTabId !== undefined && this.allowed.has(tab.openerTabId)) this.allowed.add(tab.id);
@@ -126,17 +128,39 @@ export class RemoteBrowserControl {
     }
     await this.attach(rootId, generation);
   }
+  // A minimized Windows surface can stop producing frames altogether.
+  // Only an explicit screenshot or phone session needs a live surface.
+  private async prepareCapture(generation: number): Promise<number | undefined> {
+    const { runtime, windows, tabs } = this.api;
+    if (!windows || (await runtime?.getPlatformInfo?.())?.os !== 'win') return;
+    this.alive(generation);
+    const { windowId } = await tabs.get(this.root!);
+    if ((await windows.get(windowId)).state !== 'minimized') return;
+    this.alive(generation);
+    await windows.update(windowId, { state: 'normal', focused: false });
+    return windowId;
+  }
   async stop(reason = 'closed', notify = true): Promise<void> {
     this.modalOpened.forEach(done => done());
     this.lastFrame = undefined;
+    const capture = this.captureWindow;
+    this.captureWindow = undefined;
     const active = this.root !== undefined, targets = [...this.attached], sessionId = this.sessionId;
-    ++this.generation; clearTimeout(this.timer);
+    const generation = ++this.generation; clearTimeout(this.timer);
     this.root = undefined; this.sessionId = undefined; this.uploadUntil = 0; this.selected = undefined; this.allowed.clear(); this.attached.clear(); this.chooser = undefined; this.dialog = undefined;
     await Promise.all(targets.map(tabId => this.api.debugger.detach({ tabId }).catch(() => {})));
+    const windowId = await capture?.catch(() => undefined);
+    if (windowId !== undefined && this.api.windows) {
+      const win = await this.api.windows.get(windowId).catch(() => undefined);
+      if (generation === this.generation && win?.state === 'normal' && !win.focused) {
+        await this.api.windows.update(windowId, { state: 'minimized' }).catch(() => {});
+      }
+    }
     if (active && notify) this.ended(reason, sessionId);
   }
   frame(): Promise<RemoteFrame> {
     return this.run(async generation => {
+      await (this.captureWindow ??= this.prepareCapture(generation));
       const id = this.alive(generation), target = await this.attach(id, generation);
       // A modal dialog blocks page evaluation until the user answers it.
       if (this.dialog?.target.tabId === id && this.lastFrame?.tabId === id) {
