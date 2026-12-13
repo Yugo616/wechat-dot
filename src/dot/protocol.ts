@@ -14,11 +14,13 @@ function visiblePart(part: any): string {
   return '';
 }
 
-function choiceLabels(picker: any): string[] | undefined {
+function choiceMenu(picker: any) {
   const options = picker?.options ?? picker?.choices;
   if (!Array.isArray(options) || !options.length) return;
-  const labels = options.filter(o => !hidden(o) && !o?.disabled).map(o => plain(o?.label ?? o?.title ?? o?.text ?? o).trim());
-  if (labels.length && labels.every(Boolean) && new Set(labels).size === labels.length) return labels;
+  const labels = options.filter(o => !hidden(o) && !o?.disabled).map(o => plain(o?.label ?? o?.title ?? o?.text ?? o).replace(/\s+/g, ' ').trim());
+  if (!labels.length || !labels.every(Boolean) || new Set(labels).size !== labels.length) return;
+  const title = (plain(picker.question) || plain(picker.title)).replace(/\s+/g, ' ').trim();
+  return { options: labels, ...(title ? { title } : {}) };
 }
 
 export function messageBaseline(items: any[], members: Set<string>): { cursor: string; pending: string[] } {
@@ -50,8 +52,7 @@ export function normalizeDotMessage(raw: any, dotMembers: Set<string>): DotMessa
   const browser = metadata.some((m: any) => m.browser_activity || m.cloud_browser_handoff);
   const pickers = [...metadata.flatMap((m: any) => [m.option_picker, m.elicitation]), ...contents.filter((c: any) => !hidden(c)).map((c: any) => c?.elicitation)].filter(p => p && !hidden(p));
   const card = pickers.length || source?.some((a: any) => a.type === 'widget');
-  const options = pickers.map(choiceLabels).find(Boolean);
-  const interactive: DotMessage['interactive'] = browser ? { kind: 'browser' } : card ? { kind: 'card', ...(options ? { options } : {}) } : undefined;
+  const interactive: DotMessage['interactive'] = browser ? { kind: 'browser' } : card ? { kind: 'card', ...pickers.map(choiceMenu).find(Boolean) } : undefined;
   let text = parts.join('\n\n').trim();
   const urls = new Set<string>();
   for (const m of metadata) for (const cite of Array.isArray(m.citations) ? m.citations : []) {

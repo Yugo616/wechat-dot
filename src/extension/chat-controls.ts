@@ -60,7 +60,7 @@ export async function drawGrid(frame: RemoteFrame, config: Config['dot']['remote
 // Runs in the extension's isolated world, scoped to the bound dot conversation.
 export function chatControls(request: ChatAction | { kind: 'locate'; key: string }, url: string, limit: number) {
   const local = globalThis as typeof globalThis & {
-    wechatDotTargets?: WeakMap<Element, { key: string; label: string; parent: Element | null }>;
+    wechatDotTargets?: WeakMap<Element, { key: string; label: string; parent: Element | null; context: string }>;
   };
   if (location.href !== url) return { error: '专用窗口已切换，请重新查看画面。' };
   const root = document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]') ?? document.querySelector('main, [role="main"]') ?? document.body;
@@ -78,13 +78,7 @@ export function chatControls(request: ChatAction | { kind: 'locate'; key: string
     if (field && element.id === 'prompt-textarea') continue;
     const label = (element.innerText || element.getAttribute('aria-label') || element.getAttribute('placeholder') || element.title || (field ? '输入框' : '')).replace(/\s+/g, ' ').trim();
     if (!label) continue;
-    const parent = element.closest(selector);
-    let target = targets.get(element);
-    if (!target || target.label !== label || target.parent !== parent) {
-      target = { key: crypto.randomUUID(), label, parent };
-      targets.set(element, target);
-    }
-    entries.push({ element, parent, rect, control: { key: target.key, label, kind: field ? 'field' : 'button' } });
+    entries.push({ element, parent: element.closest(selector), rect, control: { key: '', label, kind: field ? 'field' : 'button' } });
   }
   if (request.kind === 'choice') {
     const exact = entries.filter(({ control, parent }) => control.kind === 'button' && control.label === request.label.replace(/\s+/g, ' ') &&
@@ -93,8 +87,27 @@ export function chatControls(request: ChatAction | { kind: 'locate'; key: string
     exact[0].element.click();
     return { controls: [] };
   }
+  const card = entries.filter(e => e.parent).at(-1)?.parent;
+  const relevant = entries.filter(e => !e.parent || e.parent === card);
+  const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3,legend,[role="heading"]')];
+  const heading = headings.filter(h => {
+    const rect = h.getBoundingClientRect();
+    const group = h.closest(selector);
+    return (!group || group === card) && rect.width && rect.bottom > 0 && rect.top < innerHeight && !h.closest('nav,aside,[hidden],[aria-hidden=true]') && getComputedStyle(h).visibility === 'visible';
+  }).at(-1);
+  const title = heading?.innerText.replace(/\s+/g, ' ').trim();
+  // A form can reuse the same DOM nodes for the next question.
+  const context = JSON.stringify([title, card?.getAttribute('data-message-id'), card?.getAttribute('data-message-uuid'), card?.getAttribute('data-turn-id')]);
+  for (const { element, control, parent } of relevant) {
+    let target = targets.get(element);
+    if (!target || target.context !== context || target.label !== control.label || target.parent !== parent) {
+      target = { key: crypto.randomUUID(), label: control.label, parent, context };
+      targets.set(element, target);
+    }
+    control.key = target.key;
+  }
   if (request.kind === 'click' || request.kind === 'fill') {
-    const item = entries.find(({ control }) => control.key === request.key);
+    const item = relevant.find(({ control }) => control.key === request.key);
     if (!item || item.control.kind !== (request.kind === 'fill' ? 'field' : 'button')) return { error: '画面变了，请发「看画面」重新选择。' };
     const el = item.element;
     if (request.kind === 'click') el.click();
@@ -115,20 +128,11 @@ export function chatControls(request: ChatAction | { kind: 'locate'; key: string
     return { controls: [] };
   }
   if (request.kind === 'locate') {
-    const entry = entries.find(({ control }) => control.key === request.key && control.kind === 'button');
+    const entry = relevant.find(({ control }) => control.key === request.key && control.kind === 'button');
     if (!entry) return { error: '页面已变化，请重新选择。' };
     const rect = entry.element.getBoundingClientRect();
     return { x: (rect.left + rect.width/2) / innerWidth, y: (rect.top + rect.height/2) / innerHeight };
   }
-  const card = entries.filter(e => e.parent).at(-1)?.parent;
-  const relevant = entries.filter(e => !e.parent || e.parent === card);
-  const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3,legend,[role="heading"]')];
-  const heading = headings.filter(h => {
-    const rect = h.getBoundingClientRect();
-    const group = h.closest(selector);
-    return (!group || group === card) && rect.width && rect.bottom > 0 && rect.top < innerHeight && !h.closest('nav,aside,[hidden],[aria-hidden=true]');
-  }).at(-1);
-  const title = heading?.innerText.replace(/\s+/g, ' ').trim();
   // Visual order is easier to follow than the order nested components were added.
   relevant.sort((a, b) => {
     const first = a.rect, second = b.rect;

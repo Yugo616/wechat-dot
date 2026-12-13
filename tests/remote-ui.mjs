@@ -72,7 +72,10 @@ try {
     assert.equal(changed.controls[0].label, '重新选择格式');
     assert.notEqual(changed.controls[0].key, shot.controls[0].key);
     await assert.rejects(dot.interact({kind:'click',key:shot.controls[0].key}), /画面变了/);
-    const field = shot.controls.find(c => c.kind === 'field');
+    const oldField = shot.controls.find(c => c.kind === 'field');
+    const field = changed.controls.find(c => c.kind === 'field');
+    assert.notEqual(field.key, oldField.key, 'when the question changes an unchanged input must not accept old replies');
+    await assert.rejects(dot.interact({ kind: 'fill', key: oldField.key, text: 'private' }), /画面变了/);
     await assert.rejects(dot.interact({ kind: 'fill', key: 'stale', text: 'private' }));
     await dot.interact({ kind: 'fill', key: field.key, text: '备注' });
     await wait(() => events.some(e => e.kind === 'text' && e.value === '备注'), 'WeChat fill failed');

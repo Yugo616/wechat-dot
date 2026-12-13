@@ -29,6 +29,24 @@ test('WeChat tells people exactly what to type and keeps the raw view separate',
   assert.equal(menu.parse('香港'), undefined, 'ordinary words must not trigger clicks');
 });
 
+test('WeChat uses the current visible question and choices without guessing the topic', () => {
+  const menu = new ChatMenu(defaults.storage.maxBacklogAgeMs);
+  for (const [id, question, options] of [
+    ['format', '导出哪种格式？', ['PDF', 'Word 文档']],
+    ['schedule', '什么时候提醒？', ['一小时后', '明天上午']]
+  ] as const) {
+    const card = normalizeDotMessage({ id, account_user_id: 'dot', message_metadata: { option_picker: {
+      question, options: [{ label: 'hidden', hidden: true }, ...options, { label: 'disabled', disabled: true }]
+    } } }, new Set(['dot']))!.interactive!;
+    const text = cardText(card, defaults.weixin.maxTextLength);
+    assert.equal(text.split('\n')[0], question);
+    assert.ok(text.includes(options[0] + '　回复「选1」') && text.includes(options[1] + '　回复「选2」'));
+    assert.doesNotMatch(text, /disabled|hidden/);
+    menu.delivered('interaction:' + id, card.options);
+  }
+  assert.deepEqual(menu.parse('选1'), { kind: 'choice', messageId: 'schedule', label: '一小时后' });
+});
+
 test('grid actions require a delivered frame, use cell centers, and expire after one use', () => {
   const menu = new ChatMenu(defaults.storage.maxBacklogAgeMs);
   const grid = { key: 'test', columns: 8, rows: 5, width: 800, height: 500 };

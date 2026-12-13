@@ -8,7 +8,7 @@ export const replyCode = (control: ChatControl, index: number) => control.kind =
 export function cardText(interaction: NonNullable<DotMessage['interactive']>, limit: number): string {
   const lines = interaction.options?.map((label, index) => label.replace(/\s+/g, ' ') + '　回复「选' + (index + 1) + '」');
   if (lines?.length) {
-    const text = '选一个回复即可\n' + lines.join('\n');
+    const text = [interaction.title || '选一个回复即可', ...lines].join('\n');
     if (text.length <= limit) return text;
   }
   return (interaction.kind === 'browser' ? 'dot 需要你操作浏览器。' : 'dot 有一张互动卡片。') + '\n' + seeScreen;
