@@ -1,6 +1,7 @@
 import type { AppStatus, BacklogSnapshot } from '../types';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id)! as T;
+const formatTime = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 export class BacklogView {
   private snapshot?: BacklogSnapshot;
   private selected = new Set<string>();
@@ -10,21 +11,30 @@ export class BacklogView {
   private readonly panel = element('backlog-panel');
   private readonly list = element('backlog-list');
   private readonly selectAll = element<HTMLInputElement>('backlog-select-all');
+  private readonly search = element<HTMLInputElement>('backlog-search');
+  private visible: string[] = [];
   constructor() {
+    this.search.oninput = () => {
+      this.selected.clear();
+      this.list.scrollTop = 0;
+      element('backlog-feedback').textContent = '';
+      if (this.snapshot) this.display(this.snapshot);
+    };
     element('backlog-open').onclick = () => {
+      this.search.value = ''; this.selected.clear();
       element('connection-panel').hidden = true; this.panel.hidden = false;
       element('backlog-feedback').textContent = '';
       void this.refresh();
     };
     element('backlog-close').onclick = () => { this.panel.hidden = true; element('connection-panel').hidden = false; };
     this.selectAll.onchange = () => {
-      this.selected = new Set(this.selectAll.checked ? this.snapshot?.items.map(item => item.key) : []);
+      this.selected = new Set(this.selectAll.checked ? this.visible : []);
       this.list.querySelectorAll<HTMLInputElement>('input').forEach(input => { input.checked = this.selected.has(input.value); });
       this.controls();
     };
     element('backlog-restore-selected').onclick = () => { void this.manage('restore', [...this.selected]); };
-    element('backlog-restore-all').onclick = () => { void this.manage('restore', this.snapshot?.items.map(item => item.key) ?? []); };
-    element('backlog-clear').onclick = () => { void this.manage('clear', this.snapshot?.items.map(item => item.key) ?? []); };
+    element('backlog-restore-all').onclick = () => { void this.manage('restore', this.visible); };
+    element('backlog-clear').onclick = () => { void this.manage('clear', this.visible); };
   }
   update(status: AppStatus): void {
     this.running = status.running;
@@ -32,7 +42,8 @@ export class BacklogView {
     if (!this.panel.hidden && !this.busy && (status.backlogConnection !== this.snapshot?.connection || status.skippedMessages !== this.snapshot?.items.length)) void this.refresh();
   }
   private controls(): void {
-    const count = this.snapshot?.items.length ?? 0;
+    const count = this.visible.length;
+    this.search.disabled = this.busy;
     this.selectAll.disabled = this.busy || !count;
     this.selectAll.checked = count > 0 && this.selected.size === count;
     this.selectAll.indeterminate = this.selected.size > 0 && this.selected.size < count;
@@ -42,12 +53,15 @@ export class BacklogView {
     selected.disabled = this.busy || !this.selected.size;
   }
   private display(snapshot: BacklogSnapshot): void {
-    if (snapshot.connection !== this.snapshot?.connection) this.selected.clear();
-    const keys = new Set(snapshot.items.map(item => item.key));
+    if (snapshot.connection !== this.snapshot?.connection) { this.selected.clear(); this.search.value = ''; }
+    const query = this.search.value.trim().toLocaleLowerCase();
+    const items = query ? snapshot.items.filter(item => item.text.toLocaleLowerCase().includes(query)) : snapshot.items;
+    this.visible = items.map(item => item.key);
+    const keys = new Set(this.visible);
     this.selected = new Set([...this.selected].filter(key => keys.has(key)));
     this.snapshot = snapshot;
     const scroll = this.list.scrollTop;
-    const nodes = snapshot.items.map(item => {
+    const nodes = items.map(item => {
       const row = document.createElement('div'); row.className = 'backlog-row';
       const input = document.createElement('input'); input.type = 'checkbox'; input.value = item.key; input.checked = this.selected.has(item.key);
       input.setAttribute('aria-label', `选择${item.direction === 'inbound' ? '微信问题' : 'dot 回复'}：${item.text}`);
@@ -55,9 +69,11 @@ export class BacklogView {
       const content = document.createElement('div'); content.className = 'backlog-content';
       const meta = document.createElement('div'); meta.className = 'backlog-meta';
       const direction = document.createElement('span'); direction.textContent = item.direction === 'inbound' ? '微信 → dot' : 'dot → 微信';
-      const time = document.createElement('time'); time.textContent = item.timestamp ? new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(item.timestamp) : '';
+      const time = document.createElement('time'); time.textContent = item.timestamp ? formatTime.format(item.timestamp) : '';
       meta.append(direction, time);
-      const text = document.createElement('p'); text.className = 'backlog-text'; text.textContent = item.text; text.title = item.text;
+      const text = document.createElement('button'); text.className = 'backlog-text'; text.textContent = item.text;
+      text.setAttribute('aria-expanded', 'false'); text.title = '点击展开或收起';
+      text.onclick = () => text.setAttribute('aria-expanded', String(text.getAttribute('aria-expanded') !== 'true'));
       content.append(meta, text);
       if (item.partial) { const part = document.createElement('small'); part.textContent = '仅恢复未发送的部分'; content.append(part); }
       const button = document.createElement('button'); button.type = 'button'; button.textContent = '恢复'; button.dataset.backlog = 'restore'; button.className = 'outline';
@@ -66,7 +82,10 @@ export class BacklogView {
     });
     this.list.replaceChildren(...nodes); this.list.scrollTop = scroll;
     element('backlog-empty').hidden = Boolean(nodes.length);
-    element('backlog-total').textContent = `${nodes.length} 条`;
+    element('backlog-empty').textContent = query ? '没有匹配的消息' : '没有暂存消息';
+    element('backlog-total').textContent = query ? `${nodes.length} / ${snapshot.items.length} 条` : `${nodes.length} 条`;
+    element('backlog-clear').textContent = query ? '清空结果' : '清空';
+    element('backlog-restore-all').textContent = query ? '恢复搜索结果' : '全部恢复';
     this.controls();
   }
   private async refresh(): Promise<void> {

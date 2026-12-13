@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { buildExtension } from '../scripts/extension.mjs';
+import { fixtureArguments } from './fixture-browser.cjs';
 import { createServer as createTcpServer } from 'node:net';
 import { createCipheriv, createDecipheriv } from 'node:crypto';
 import { encode } from 'silk-wasm';
@@ -148,6 +149,7 @@ const browserMode = process.env.WECHAT_DOT_TEST_BROWSER ?? 'embedded';
 const externalBrowser = ['external', 'default'].includes(browserMode);
 // Let an interrupted page request time out and retry within the fixture's 15 s deadline.
 const dotConfig = { ...(browserMode === 'default' ? {} : { browser: browserMode }), homeUrl: base + '/', pollIntervalMs: 50, requestTimeoutMs: 4000, sendTimeoutMs: 4000 };
+if (externalBrowser) dotConfig.backgroundArguments = fixtureArguments(defaults.dot.backgroundArguments);
 let extensionContext;
 if (externalBrowser || dotConfig.browser === 'extension') {
   const portProbe = createTcpServer().listen(0, '127.0.0.1'); await once(portProbe, 'listening');

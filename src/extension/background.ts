@@ -2,15 +2,20 @@ import { config } from './config';
 import { dotPageAction, pageResult } from '../dot/page';
 import { markDedicatedPage } from '../dot/page-identity';
 import { RemoteBrowserControl } from './remote';
+import { chatControls, clearGrid, drawGrid, matchesGrid } from './chat-controls';
+import type { ChatAction } from '../remote/types';
 
 let socket: WebSocket | undefined;
 let connecting: Promise<void> | undefined;
 let tabId: number | undefined;
 const remote = config.browser === 'extension' ? undefined : new RemoteBrowserControl(chrome, { homeUrl: config.homeUrl, uploadTimeoutMs: config.uploadTimeoutMs, ...config.remote }, (reason, sessionId) => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.closed', params: { reason, sessionId } }));
+}, (open, sessionId) => {
+  if (sessionId && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.dialog', params: { open, sessionId } }));
 });
 let binding: { id: string; tabId: number } | undefined, controlId: string | undefined, remoteEpoch = 0;
 function unbind(reason: string): Promise<void> {
+  clearGrid();
   const previous = binding; binding = undefined; controlId = undefined; remoteEpoch++;
   if (previous && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: 'Remote.bindingClosed', params: { reason, bindingId: previous.id } }));
   return remote?.stop(reason, false) ?? Promise.resolve();
@@ -50,6 +55,56 @@ async function handle(action: string, args: any): Promise<any> {
     if (args.operation === 'unbind') { if (!binding || binding.id === args.bindingId) await unbind('closed'); return; }
     if (!binding || args.bindingId !== binding.id) throw new Error('操作页已结束，请重新获取链接。');
     if (args.operation === 'check-binding') { await dotTab(); return; }
+    if (args.operation === 'chat') {
+      const current = binding, epoch = remoteEpoch, request: ChatAction = args.request;
+      if (controlId || new URL(args.url).origin !== new URL(config.homeUrl).origin) throw new Error('操作页正在使用。');
+      if (['screen', 'grid', 'choice', 'next', 'previous'].includes(request.kind) && (await chrome.tabs.get(current.tabId)).url !== args.url) {
+        await chrome.tabs.update(current.tabId, { url: args.url });
+        await dotTab();
+        await new Promise(resolve => setTimeout(resolve, config.remote.settleMs));
+      }
+      const run = async (input: Parameters<typeof chatControls>[0]) => {
+        if (input.kind !== 'clear' && (binding !== current || epoch !== remoteEpoch || controlId)) throw new Error('连接已变化。');
+        const [response] = await chrome.scripting.executeScript({ target: { tabId: current.tabId }, func: chatControls, args: [input, args.url, config.remote.maxControls] });
+        if (response.result?.error) throw new Error(response.result.error);
+        return response.result;
+      };
+      if (request.kind === 'choice') return run(request);
+      if (request.kind === 'grid' || request.kind === 'point' || request.kind === 'drag') {
+        const ensureCurrent = async () => {
+          const tab = await chrome.tabs.get(current.tabId);
+          if (tab.url !== args.url || epoch !== remoteEpoch || binding !== current || controlId) throw new Error('画面变了，请发「看网格」刷新。');
+        };
+        await ensureCurrent();
+        try {
+          await remote.start(current.tabId);
+          if (request.kind === 'point' || request.kind === 'drag') {
+            const frame = await remote.frame();
+            if (!await matchesGrid(frame, request)) throw new Error('画面变了，请发「看网格」刷新。');
+            await ensureCurrent();
+            await remote.input(request.kind === 'point' ? { kind: 'click', ...request.from }
+              : { kind: 'drag', ...request.from, toX: request.to.x, toY: request.to.y });
+          }
+          await new Promise(resolve => setTimeout(resolve, config.remote.settleMs));
+          const frame = await remote.frame();
+          await ensureCurrent();
+          return await drawGrid(frame, config.remote);
+        } finally { await remote.stop('released', false); }
+      }
+      if (request.kind !== 'screen') await run(request);
+      await new Promise(resolve => setTimeout(resolve, config.remote.settleMs));
+      try {
+        const result = await run({ kind: 'screen' });
+        if (!result || epoch !== remoteEpoch) throw new Error('请重新查看画面。');
+        await remote.start(current.tabId);
+        const frame = await remote.frame();
+        if (binding !== current || epoch !== remoteEpoch || (await chrome.tabs.get(current.tabId)).url !== args.url) throw new Error('连接已变化。');
+        return { image: frame.image, controls: result.controls };
+      } finally {
+        await run({ kind: 'clear' }).catch(() => {});
+        await remote.stop('released', false);
+      }
+    }
     if (args.operation === 'stop') {
       if (controlId !== args.sessionId) return;
       ++remoteEpoch; controlId = undefined; return remote.stop('closed', false);
@@ -76,7 +131,16 @@ async function handle(action: string, args: any): Promise<any> {
   }
   const tab = await dotTab(action === 'show');
   if (action === 'show') return;
-  if (action === 'hide') { await chrome.windows.update(tab.windowId, { state: 'minimized' }); return; }
+  if (action === 'hide') {
+    // Chrome needs one painted frame of the conversation before minimization.
+    await chrome.scripting.executeScript({ target: { tabId: tab.id! }, args: [config.remote.settleMs], func: (timeout: number) => {
+      if (!document.hidden) return new Promise<void>(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        setTimeout(resolve, timeout);
+      });
+    } });
+    await chrome.windows.update(tab.windowId, { state: 'minimized' }); return;
+  }
   if (action === 'navigate') {
     if (new URL(args.url).origin !== new URL(config.homeUrl).origin) throw new Error('只能打开 ChatGPT。');
     await chrome.tabs.update(tab.id!, { url: args.url });
@@ -119,6 +183,7 @@ async function connect(): Promise<void> {
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
   if (message.type === 'network') {
+    if (!['Network.requestWillBeSent', 'Network.loadingFailed', 'Network.responseReceived', 'Network.responseData'].includes(message.method)) return;
     if (sender.tab?.id === tabId && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'event', method: message.method, params: message.params }));
     return;
   }

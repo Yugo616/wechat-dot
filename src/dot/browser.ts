@@ -263,7 +263,9 @@ export class DotBrowser extends EventEmitter {
         // Windows SIGTERM ends only the launcher; the browser processes still hold the profile.
         await new Promise<void>(resolve => execFile('taskkill', ['/PID', String(child.pid), '/T'], { windowsHide: true }, () => resolve()));
       } else child.kill('SIGTERM');
-      await Promise.race([stopped, delay(this.config.requestTimeoutMs)]);
+      const timeout = new AbortController();
+      try { await Promise.race([stopped, delay(this.config.requestTimeoutMs, undefined, { signal: timeout.signal })]); }
+      finally { timeout.abort(); }
     }
     this.socket?.close(); this.socket = undefined; this.child = undefined;
   }

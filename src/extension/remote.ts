@@ -1,4 +1,5 @@
 import type { RemoteFrame, RemoteInput } from '../remote/types';
+import { fitScreenshot } from './screenshot';
 
 type Target = { tabId: number; sessionId?: string };
 type Options = { homeUrl: string; leaseMs: number; imageQuality: number; imageMaxWidth: number; uploadTimeoutMs?: number };
@@ -21,8 +22,11 @@ export class RemoteBrowserControl {
   private serial: Promise<unknown> = Promise.resolve();
   private sessionId?: string;
   private uploadUntil = 0;
+  private lastFrame?: RemoteFrame;
+  private modalOpened = new Set<() => void>();
 
-  constructor(private api: Pick<typeof chrome, 'tabs' | 'debugger'>, private options: Options, private ended: (reason: string, sessionId?: string) => void = () => {}) {
+  constructor(private api: Pick<typeof chrome, 'tabs' | 'debugger'>, private options: Options, private ended: (reason: string, sessionId?: string) => void = () => {},
+    private modal: (open: boolean, sessionId?: string) => void = () => {}) {
     api.tabs.onCreated.addListener(tab => {
       if (this.root !== undefined && tab.id !== undefined && tab.openerTabId !== undefined && this.allowed.has(tab.openerTabId)) this.allowed.add(tab.id);
     });
@@ -47,7 +51,11 @@ export class RemoteBrowserControl {
         this.uploadUntil = Date.now() + (this.options.uploadTimeoutMs ?? this.options.leaseMs); this.touch();
       } else if (method === 'Page.javascriptDialogOpening') {
         this.dialog = { target: source, type: value.type, message: value.message, defaultPrompt: value.defaultPrompt };
-      } else if (method === 'Page.javascriptDialogClosed') this.dialog = undefined;
+        if (this.selected === source.tabId) { this.modal(true, this.sessionId); this.modalOpened.forEach(done => done()); }
+      } else if (method === 'Page.javascriptDialogClosed') {
+        this.dialog = undefined;
+        if (this.selected === source.tabId) this.modal(false, this.sessionId);
+      }
     });
   }
   private isHome(url: string): boolean {
@@ -63,7 +71,12 @@ export class RemoteBrowserControl {
   }
   private async command(target: Target, method: string, params: Record<string, unknown> = {}, generation = this.generation): Promise<any> {
     this.alive(generation);
-    const result = await this.api.debugger.sendCommand(target, method, params);
+    const sent = this.api.debugger.sendCommand(target, method, params);
+    // Chrome may hold the click response until the dialog it opened is closed.
+    let opened!: () => void;
+    const result = method.startsWith('Input.dispatch')
+      ? await Promise.race([sent, new Promise<void>(resolve => { this.modalOpened.add(opened = resolve); })]).finally(() => this.modalOpened.delete(opened))
+      : await sent;
     this.alive(generation);
     return result;
   }
@@ -111,6 +124,8 @@ export class RemoteBrowserControl {
     await this.attach(rootId, generation);
   }
   async stop(reason = 'closed', notify = true): Promise<void> {
+    this.modalOpened.forEach(done => done());
+    this.lastFrame = undefined;
     const active = this.root !== undefined, targets = [...this.attached], sessionId = this.sessionId;
     ++this.generation; clearTimeout(this.timer);
     this.root = undefined; this.sessionId = undefined; this.uploadUntil = 0; this.selected = undefined; this.allowed.clear(); this.attached.clear(); this.chooser = undefined; this.dialog = undefined;
@@ -120,18 +135,23 @@ export class RemoteBrowserControl {
   frame(): Promise<RemoteFrame> {
     return this.run(async generation => {
       const id = this.alive(generation), target = await this.attach(id, generation);
+      // A modal dialog blocks page evaluation until the user answers it.
+      if (this.dialog?.target.tabId === id && this.lastFrame?.tabId === id) {
+        const { type, message, defaultPrompt } = this.dialog;
+        return { ...this.lastFrame, fileChooser: undefined, dialog: { type, message, defaultPrompt } };
+      }
       const metrics = await this.command(target, 'Page.getLayoutMetrics', {}, generation);
       const viewport = metrics.cssVisualViewport ?? metrics.cssLayoutViewport;
-      const ratio = await this.command(target, 'Runtime.evaluate', { expression: 'window.devicePixelRatio', returnByValue: true }, generation);
-      const scale = Math.min(1, this.options.imageMaxWidth / (viewport.clientWidth * Math.max(1, Number(ratio.result?.value) || 1)));
-      const screenshot = await this.command(target, 'Page.captureScreenshot', { format: 'jpeg', quality: this.options.imageQuality, captureBeyondViewport: false, fromSurface: true,
-        clip: { x: viewport.pageX ?? 0, y: viewport.pageY ?? 0, width: viewport.clientWidth, height: viewport.clientHeight, scale } }, generation);
+      // A clip forces Chrome to resize and repaint, which can hang while minimized.
+      const screenshot = await this.command(target, 'Page.captureScreenshot', { format: 'jpeg', quality: this.options.imageQuality, fromSurface: true }, generation);
+      const image = await fitScreenshot(screenshot.data, this.options.imageMaxWidth, this.options.imageQuality);
       const tabs = (await this.api.tabs.query({})).filter(t => t.id !== undefined && this.allowed.has(t.id) && /^https?:\/\//.test(t.url ?? ''));
       this.alive(generation);
-      return { image: screenshot.data, width: viewport.clientWidth, height: viewport.clientHeight, tabId: id,
+      this.lastFrame = { image, width: viewport.clientWidth, height: viewport.clientHeight, tabId: id,
         tabs: tabs.map(t => ({ id: t.id!, title: t.title || '网页' })),
         fileChooser: this.chooser?.target.tabId === id ? { multiple: this.chooser.multiple } : undefined,
         dialog: this.dialog?.target.tabId === id ? { type: this.dialog.type, message: this.dialog.message, defaultPrompt: this.dialog.defaultPrompt } : undefined };
+      return this.lastFrame;
     });
   }
   input(input: RemoteInput): Promise<void> {
@@ -145,6 +165,7 @@ export class RemoteBrowserControl {
       }
       if (input.tabId !== undefined && input.tabId !== id) throw new Error('标签页已切换，请等画面刷新后再操作。');
       const target = await this.attach(id, generation);
+      if (this.dialog && input.kind !== 'dialog') throw new Error('请先处理弹窗。');
       const send = (method: string, params: Record<string, unknown> = {}) => this.command(target, method, params, generation);
       if (input.kind === 'text') {
         if (typeof input.text !== 'string' || input.text.length > 65536) throw new Error('输入文字过长。');
@@ -171,12 +192,14 @@ export class RemoteBrowserControl {
       if (point.kind === 'scroll') { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: point.deltaX, deltaY: point.deltaY }); return; }
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x, y });
       let endX = x, endY = y;
+      // Queue release in order without waiting for a minimized tab to acknowledge each move.
+      const drag: Promise<unknown>[] = [];
       try {
         if (point.kind === 'drag') {
           endX = Math.min(view.clientWidth - 1, point.toX * view.clientWidth); endY = Math.min(view.clientHeight - 1, point.toY * view.clientHeight);
-          for (let step = 1; step <= 8; step++) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: x + (endX - x) * step / 8, y: y + (endY - y) * step / 8 });
+          for (let step = 1; step <= 8; step++) drag.push(send('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: x + (endX - x) * step / 8, y: y + (endY - y) * step / 8 }));
         }
-      } finally { await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: endX, y: endY }); }
+      } finally { await Promise.all([...drag, send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: endX, y: endY })]); }
     });
   }
   upload(files: string[]): Promise<void> {

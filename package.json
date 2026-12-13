@@ -1,6 +1,6 @@
 {
   "name": "wechat-dot",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "在微信里和你的 dot 聊天。",
   "private": true,
   "license": "MIT",

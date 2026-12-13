@@ -10,7 +10,7 @@ import { collectNewMessages, messageBaseline } from './protocol';
 import { DotAccessError } from './errors';
 import { ExtensionBrowser } from './extension-browser';
 import { sameDotConnection } from './profile';
-import type { RemoteFrame, RemoteInput } from '../remote/types';
+import type { ChatAction, ChatResult, RemoteFrame, RemoteInput } from '../remote/types';
 
 export class DotRemoteBusyError extends Error {
   constructor() { super('正在手机上操作 dot，结束后会继续发送微信消息。'); }
@@ -25,7 +25,7 @@ export class DotClient extends EventEmitter {
   private opening?: Promise<void>;
   private pageTask?: Promise<unknown>;
   private remoteBinding?: { id: string; browser: DotBrowser; profile: DotProfile };
-  private remoteSession?: { id: string; browser: DotBrowser; profile: DotProfile; ready?: Promise<void> };
+  private remoteSession?: { id: string; browser: DotBrowser; profile: DotProfile; ready?: Promise<void>; modal?: boolean };
   private remoteClosing?: Promise<void>;
   private posts = new Map<string, { requestId: string; text: string }>();
   private pending?: { text: string; fileIds: string[]; resolve: (id: string) => void; reject: (e: Error) => void; onRequest: (id: string) => Promise<void> };
@@ -90,6 +90,10 @@ export class DotClient extends EventEmitter {
   }
 
   private async observe(method: string, p: any): Promise<void> {
+    if (method === 'Remote.dialog') {
+      if (this.remoteSession && p.sessionId === this.remoteSession.id) this.remoteSession.modal = p.open;
+      return;
+    }
     if (method === 'Remote.closed') { if (p.sessionId && p.sessionId === this.remoteSession?.id) await this.endRemote(p.reason ?? 'closed'); return; }
     if (method === 'Remote.bindingClosed') { if (p.bindingId === this.remoteBinding?.id) await this.endRemote(p.reason ?? 'closed'); return; }
     if (method === 'Network.requestWillBeSent') {
@@ -173,8 +177,8 @@ export class DotClient extends EventEmitter {
     this.members = new Set((room.members ?? []).filter((m: any) => m.aeon_id === found.id).map((m: any) => m.account_user_id));
     return found;
   }
-  async showConversation(): Promise<void> {
-    await this.open();
+  async showConversation(show = true): Promise<void> {
+    await this.open(show);
     if (this.profile && await this.window!.url() !== this.profile.url) await this.window!.navigate(this.profile.url);
   }
   async baseline(): Promise<{ cursor: string; pending: string[] }> {
@@ -329,6 +333,16 @@ export class DotClient extends EventEmitter {
   bindRemoteLink(): Promise<void> {
     return this.writePage(async () => { await this.ensureRemoteBinding(); });
   }
+  interact(request: ChatAction): Promise<ChatResult> {
+    return this.writePage(async () => {
+      const binding = await this.ensureRemoteBinding();
+      const result = await binding.browser.remote('chat', { bindingId: binding.id, request, url: binding.profile.url });
+      this.checkRemoteBinding(binding);
+      if (result?.image) await this.verifyRemoteIdentity(binding);
+      if (!Array.isArray(result?.controls)) throw new Error('操作结果未确认。');
+      return result;
+    });
+  }
   private async ensureRemoteBinding(): Promise<NonNullable<DotClient['remoteBinding']>> {
     if (!this.window || !this.profile || this.window.manualLogin) throw new Error('请先连接自己的 dot。');
     const creating = !this.remoteBinding;
@@ -366,7 +380,12 @@ export class DotClient extends EventEmitter {
     const session = this.remoteSession;
     if (!session) throw new Error('远程操作已结束，请重新打开操作页。');
     await session.ready;
-    await this.checkRemoteIdentity(session);
+    // A native prompt suspends the page, including the identity fetch. Only allow
+    // the previously verified frame and a response to that prompt until it closes.
+    if (session.modal) {
+      this.checkRemoteSession(session);
+      if (operation !== 'frame' && !(operation === 'input' && (args as { input?: RemoteInput }).input?.kind === 'dialog')) throw new Error('请先处理弹窗。');
+    } else await this.checkRemoteIdentity(session);
     try {
       const result = await session.browser.remote(operation, { ...args, bindingId: this.remoteBinding!.id, sessionId: session.id });
       this.checkRemoteSession(session);

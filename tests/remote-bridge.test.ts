@@ -10,6 +10,19 @@ import { DotRemoteBusyError } from '../src/dot/client';
 import { normalizeDotMessage } from '../src/dot/protocol';
 import { acceptDot, expireBacklog } from '../src/queue';
 import { manageBacklog } from '../src/backlog';
+import { ChatMenu } from '../src/remote/chat';
+
+test('grid actions require a delivered frame, use cell centers, and expire after one use', () => {
+  const menu = new ChatMenu(defaults.storage.maxBacklogAgeMs);
+  const grid = { key: 'test', columns: 8, rows: 5, width: 800, height: 500 };
+  assert.equal(typeof menu.parse('点B3'), 'string');
+  menu.stage('image', [], grid); assert.equal(typeof menu.parse('点B3'), 'string');
+  menu.delivered('image');
+  assert.equal(typeof menu.parse('点J5'), 'string');
+  assert.deepEqual(menu.parse('拖 B3 到 D4'), { kind: 'drag', key: 'test', from: { x: 1.5/8, y: 2.5/5 }, to: { x: 3.5/8, y: 3.5/5 } });
+  assert.equal(typeof menu.parse('点B3'), 'string');
+  assert.equal(menu.parse('帮我点B3'), undefined);
+});
 
 const members = new Set(['dot']);
 const raw = (id: string, status = 'in_progress', text = '') => ({ id, account_user_id: 'dot', generation: { status }, content: { text, elicitation: { id: 'question' } } });
@@ -26,7 +39,7 @@ async function setup(t: any) {
 test('rich replies preserve visible text and files while recognizing cards and browser handoff', () => {
   const card = normalizeDotMessage(raw('card'), members)!;
   assert.deepEqual(card.interactive, { kind: 'card' }); assert.equal(card.complete, false);
-  assert.deepEqual(normalizeDotMessage({ id: 'options', account_user_id: 'dot', message_metadata: { option_picker: { options: ['A', 'B'] } }, content: { text: '选一个' } }, members)?.interactive, { kind: 'card' });
+  assert.deepEqual(normalizeDotMessage({ id: 'options', account_user_id: 'dot', message_metadata: { option_picker: { options: ['A', 'B'] } }, content: { text: '选一个' } }, members)?.interactive, { kind: 'card', options: ['A', 'B'] });
   const browser = normalizeDotMessage({ ...raw('browser', 'completed', '请帮我操作'), content: { text: '请帮我操作', attachments: [{ type: 'file', file_id: 'file' }] }, message_metadata: { cloud_browser_handoff: {} } }, members)!;
   assert.deepEqual(browser.interactive, { kind: 'browser' }); assert.equal(browser.text, '请帮我操作'); assert.equal(browser.attachments.length, 1);
   const hidden = normalizeDotMessage({ id: 'hidden', raw_messages: [{ author: { role: 'assistant' }, channel: 'analysis', content: { parts: ['private'] }, metadata: { browser_activity: {} } }], attachments: [{ type: 'widget', metadata: { hidden: true } }] }, members)!;
@@ -85,17 +98,57 @@ test('the exact WeChat command queues a page link locally and ordinary wording s
   await (bridge as any).submit(); assert.deepEqual(sent, ['怎么打开操作页？']);
 });
 
-test('a slow operation page never blocks later plain-text replies and links are not saved as credentials', async t => {
+test('a slow operation page never blocks plain text or card menus and links are not saved as credentials', async t => {
   const store = await setup(t); const sent: string[] = []; let ready!: () => void;
-  await acceptDot(store, [raw('card', 'completed', '选一个'), { id: 'text', account_user_id: 'dot', content: { text: '普通回复' } }], members);
+  await acceptDot(store, [{ id: 'text', account_user_id: 'dot', content: { text: '普通回复' } }], members);
+  await store.update(s => { s.inbound = [{ id: 'manual', phase: 'pending', message: { item_list: [{ text_item: { text: '打开操作页' } }] } }]; });
   const panel = { link: () => new Promise<string>(resolve => { ready = () => resolve('https://fixture.example/#secret'); }), close: async () => {} };
   const bridge = new Bridge(store, { send: async (items: any[]) => { sent.push(items[0].text_item.text); } } as any, {} as any, defaults, () => {}, panel);
   const signal = new AbortController().signal;
-  const linking = (bridge as any).deliver(signal, 'media');
+  await (bridge as any).submit();
+  const linking = (bridge as any).deliver(signal, 'link');
+  await acceptDot(store, [raw('after-link')], members);
   await new Promise(r => setImmediate(r)); await (bridge as any).deliver(signal, 'text');
-  assert.deepEqual(sent, ['选一个', '普通回复']);
+  assert.equal(sent[0], '普通回复');
+  assert.match(sent[1] ?? '', /看画面/);
   ready(); await linking;
   assert.match(sent.at(-1)!, /打开操作页[\s\S]*https:\/\/fixture.example\/#secret/);
   assert.ok(!JSON.stringify(store.data).includes('secret'));
   assert.ok(store.data.outbound.every(j => j.phase === 'done'));
+});
+
+test('WeChat card choices stay in chat, never open a tunnel and never replay a click after a lost reply', async t => {
+  const store = await setup(t), messages: string[] = [], calls: any[] = [], ordinary: string[] = [];
+  const dot = { interact: async (request: any) => { calls.push(request); throw new Error('fetch failed'); },
+    send: async (text: string) => { ordinary.push(text); return 'sent'; } };
+  let links = 0;
+  const bridge = new Bridge(store, { send: async ([item]: any[]) => messages.push(item.text_item.text) } as any,
+    dot as any, defaults, () => {}, { link: async () => { links++; return 'url'; }, close: async () => {} });
+  await acceptDot(store, [{ ...raw('choose'), message_metadata: { option_picker: { options: [{ label: '香港', value: 'internal' }, { label: '上海' }] } } }], members);
+  const signal = new AbortController().signal;
+  await (bridge as any).deliver(signal);
+  assert.match(messages[0], /1.*香港[\s\S]*2.*上海[\s\S]*选2/);
+  assert.doesNotMatch(messages[0], /internal|http/); assert.equal(links, 0);
+  await store.update(s => { s.inbound = ['2', '选2'].map((text, i) => ({ id: String(i), phase: 'pending', message: { item_list: [{ text_item: { text } }] } })); });
+  await (bridge as any).submit(); await (bridge as any).submit(); await (bridge as any).submit();
+  await (bridge as any).deliver(signal);
+  assert.deepEqual(ordinary, ['2']); assert.equal(calls.length, 1);
+  assert.equal(calls[0].label, '上海'); assert.equal(calls[0].messageId, 'choose');
+  assert.match(messages.at(-1)!, /未确认|看画面/);
+  assert.ok(store.data.inbound.every(j => j.phase === 'done'));
+});
+
+test('WeChat screen command sends a marked JPEG through the media queue and never a public link', async t => {
+  const store = await setup(t), sent: any[] = [], requests: any[] = [];
+  const dot = { interact: async (request: any) => { requests.push(request); return { image: 'anBlZw==', controls: [{ label: '姓名', kind: 'field', key: 'name' }] }; } };
+  const bridge = new Bridge(store, { send: async ([item]: any) => sent.push(item) } as any, dot as any, defaults, () => {},
+    { link: async () => { throw new Error('unexpected tunnel'); }, close: async () => {} });
+  (bridge as any).weixinMedia.upload = async (file: any) => { assert.equal(file.mime, 'image/jpeg'); return { type: 2 }; };
+  for (const text of ['看画面', '填1 小明']) {
+    await store.update(s => { s.inbound.push({ id: text, phase: 'pending', message: { item_list: [{ text_item: { text } }] } }); });
+    await (bridge as any).submit(); await (bridge as any).deliver(new AbortController().signal);
+  }
+  assert.deepEqual(sent.map(item => item.type), [1, 2, 1, 2]);
+  assert.match(sent[0].text_item.text, /姓名/); assert.equal(requests[1].text, '小明');
+  assert.equal(requests[1].key, 'name'); assert.ok(!JSON.stringify(store.data).includes('anBlZw=='));
 });

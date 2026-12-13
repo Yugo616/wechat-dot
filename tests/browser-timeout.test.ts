@@ -70,3 +70,13 @@ test('reusing a browser restores its closed conversation page', async () => {
   };
   assert.equal(await (browser as any).pageTarget(true), 'restored');
 });
+
+test('a fast browser exit releases its fallback timer immediately', async () => {
+  const browser = new DotBrowser({ ...defaults.dot, requestTimeoutMs: 500 });
+  const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: (): boolean => child.emit('exit') });
+  (browser as any).child = child;
+  const timers = () => process.getActiveResourcesInfo().filter(resource => resource === 'Timeout').length;
+  const before = timers();
+  await browser.dispose();
+  assert.ok(timers() <= before);
+});

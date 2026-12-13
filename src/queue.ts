@@ -10,8 +10,8 @@ function messageTime(created: string | number | undefined, queuedAt: number): nu
 export async function expireBacklog(store: StateStore, maxAgeMs: number, now = Date.now()): Promise<number> {
   const time = (job: BridgeState['inbound'][number] | BridgeState['outbound'][number]) =>
     job.restoredAt ?? messageTime('part' in job ? job.message.createdAt : job.message.create_time_ms, job.queuedAt ?? now);
-  const pending = [...store.data.inbound, ...store.data.outbound].filter(j => j.phase !== 'done');
-  if (!pending.some(j => j.queuedAt === undefined || now - time(j) >= maxAgeMs)) return 0;
+  const due = (j: Parameters<typeof time>[0]) => j.phase !== 'done' && (j.queuedAt === undefined || now - time(j) >= maxAgeMs);
+  if (!store.data.inbound.some(due) && !store.data.outbound.some(due)) return 0;
   let skipped = 0;
   await store.update(s => {
     for (const job of [...s.inbound, ...s.outbound]) {
@@ -29,8 +29,9 @@ export async function expireBacklog(store: StateStore, maxAgeMs: number, now = D
   });
   return skipped;
 }
-export async function acceptWeixin(store: StateStore, messages: WeixinMessage[], cursor?: string): Promise<void> {
-  if (!messages.length && (cursor === undefined || cursor === store.data.weixinCursor)) return;
+export async function acceptWeixin(store: StateStore, messages: WeixinMessage[], cursor?: string): Promise<number> {
+  if (!messages.length && (cursor === undefined || cursor === store.data.weixinCursor)) return 0;
+  let received = 0;
   await store.update(s => {
     const known = new Set(s.inbound.map(j => j.id));
     for (const message of messages) {
@@ -39,35 +40,39 @@ export async function acceptWeixin(store: StateStore, messages: WeixinMessage[],
       if (message.context_token) { s.contextToken = message.context_token; delete s.weixinSendError; }
       s.inbound.push({ id: message.message_id, phase: 'pending', message, queuedAt: Date.now() });
       known.add(message.message_id);
+      received++;
     }
     if (cursor !== undefined) s.weixinCursor = cursor;
   });
+  return received;
 }
 export async function acceptDot(store: StateStore, messages: any[], members: Set<string>, maxAgeMs = defaults.storage.maxBacklogAgeMs): Promise<number> {
   if (!messages.length) return 0;
+  const batch = messages.map(raw => ({ id: raw.id, message: normalizeDotMessage(raw, members) }));
   let skipped = 0;
   await store.update(s => {
     const now = Date.now();
-    const known = new Set(s.outbound.map(j => j.id));
+    const known = new Map(s.outbound.map(j => [j.id, j]));
     // A card can wait for the user while an earlier response is still generating.
     // Its notice has its own receipt; it never consumes the final response's ID.
-    for (const raw of messages) {
-      const message = normalizeDotMessage(raw, members);
+    for (const raw of batch) {
+      const message = raw.message;
       if (!message?.interactive) continue;
-      const previous = s.outbound.find(job => job.id === raw.id);
+      const previous = known.get(raw.id);
       const restored = previous?.restoredAt !== undefined && previous.phase !== 'done' ? previous : undefined;
       const id = `interaction:${message.id}`, seenAt = s.dotPendingSince?.[raw.id] ?? now;
       const expired = now - (restored?.restoredAt ?? messageTime(message.createdAt, seenAt)) >= maxAgeMs;
       if (known.has(id) || previous && !restored || expired) continue;
       s.outbound.push({ id, phase: 'pending', part: 0, queuedAt: seenAt, ...(restored ? { restoredAt: restored.restoredAt } : {}),
         message: { id, text: '', attachments: [], complete: true, createdAt: message.createdAt, interactive: message.interactive } });
-      known.add(id);
+      known.set(id, s.outbound.at(-1)!);
     }
-    for (const raw of messages) {
+    for (const raw of batch) {
       const alreadyKnown = known.has(raw.id);
-      const message = normalizeDotMessage(raw, members);
+      const message = raw.message;
       if (message && known.has(`interaction:${message.id}`)) delete message.interactive;
-      const restored = s.outbound.find(job => job.id === raw.id && job.restoredAt !== undefined && job.phase !== 'done' && !job.message.complete);
+      const existing = known.get(raw.id);
+      const restored = existing?.restoredAt !== undefined && existing.phase !== 'done' && !existing.message.complete ? existing : undefined;
       if (restored && message) {
         restored.message = message;
         if (!message.complete) continue;
@@ -81,7 +86,7 @@ export async function acceptDot(store: StateStore, messages: any[], members: Set
       if (message && (expired || message.text || message.attachments.length || message.interactive) && !known.has(message.id)) {
         s.outbound.push({ id: message.id, message, phase: expired ? 'done' : 'pending', part: 0, queuedAt: seenAt, ...(expired ? { expired: true } : {}) });
         if (expired) skipped++;
-        known.add(message.id);
+        known.set(message.id, s.outbound.at(-1)!);
       }
       if (s.dotPendingSince) delete s.dotPendingSince[raw.id];
       if (s.dotPending?.includes(raw.id)) s.dotPending = s.dotPending.filter(id => id !== raw.id);
@@ -93,6 +98,7 @@ export async function acceptDot(store: StateStore, messages: any[], members: Set
 export function nextInbound(state: BridgeState) { return state.inbound.find(j => j.phase !== 'done'); }
 export function splitText(text: string, limit: number): string[] {
   if (limit <= 0) throw new Error('微信文字长度配置须大于 0。');
+  if (text.length <= limit) return text ? [text] : [];
   const chars = Array.from(text), result: string[] = [];
   for (let i = 0; i < chars.length; i += limit) result.push(chars.slice(i, i + limit).join(''));
   return result;

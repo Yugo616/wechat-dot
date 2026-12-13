@@ -11,9 +11,17 @@
 <main>
   <header><div class="brand"><img src="icon.svg" alt="" width="30" height="30"><h1>WeChat Dot</h1></div><span id="version"></span></header>
   <div id="connection-panel">
+  <section class="connection-status" aria-live="polite">
+    <div class="status-line"><span id="status-dot" aria-hidden="true"></span><strong id="running">连接微信和 dot</strong></div>
+    <p id="detail">先用手机微信扫码，再登录 ChatGPT。</p>
+    <div id="backlog-area" hidden><p id="backlog-note"></p><button class="outline" id="backlog-open">查看</button></div>
+    <div id="remote-area" hidden><p id="remote-detail"></p><button class="outline" id="remote-end" data-action="end-remote">结束手机操作</button></div>
+    <button id="recovery-button" data-action="" hidden></button>
+  </section>
   <section class="accounts" aria-label="连接账号">
     <div class="account">
       <div class="account-row">
+        <span class="step" aria-hidden="true">1</span>
         <div class="account-info"><div class="account-title"><h2>微信</h2><span class="badge" id="weixin-badge">未绑定</span></div><p id="weixin-detail">用手机微信扫码</p></div>
         <button id="weixin-button" data-action="weixin">微信扫码</button>
       </div>
@@ -22,7 +30,8 @@
     </div>
     <div class="account">
       <div class="account-row">
-        <div class="account-info"><div class="account-title"><h2>ChatGPT dot</h2><span class="badge" id="dot-badge">未绑定</span></div><p id="dot-detail">在浏览器中登录 ChatGPT</p></div>
+        <span class="step" aria-hidden="true">2</span>
+        <div class="account-info"><div class="account-title"><h2>ChatGPT dot</h2><span class="badge" id="dot-badge">未绑定</span></div><p id="dot-detail">在专用窗口登录</p></div>
         <button id="dot-button" data-action="dot">登录 ChatGPT</button>
       </div>
       <div class="account-extra" id="finish-login" hidden><button data-action="finish-login">登录完成，识别 dot</button></div>
@@ -30,25 +39,19 @@
       <div class="account-extra" id="dot-actions" hidden><button class="link" data-action="show-dot">打开专用窗口</button><button class="link" id="recheck" data-action="discover">重新检查</button></div>
     </div>
   </section>
-  <section class="connection-status" aria-live="polite">
-    <div class="status-line"><span id="status-dot" aria-hidden="true"></span><strong id="running">转发已暂停</strong></div>
-    <p id="detail">先扫码绑定微信，再登录 ChatGPT。</p>
-    <div id="backlog-area" hidden><p id="backlog-note"></p><button class="outline" id="backlog-open">查看</button></div>
-    <div id="remote-area" hidden><p id="remote-detail"></p><button class="outline" id="remote-end" data-action="end-remote">结束手机操作</button></div>
-    <button id="recovery-button" data-action="" hidden></button>
-  </section>
   <div id="review" hidden>
     <p>请先核对 ChatGPT 中的上一条消息。</p>
     <div class="review-actions"><button data-action="received">已收到，继续</button><button data-action="retry">未收到，重试</button></div>
   </div>
   <button class="primary" id="toggle" data-action="start" disabled>开始转发</button>
-  <p class="background-note">开始后自动收起，电脑需保持开机、联网。<br>关闭窗口后仍在菜单栏或托盘运行。</p>
+  <p class="background-note">电脑保持在线，关掉窗口也能继续转发。</p>
   <footer><button class="link" data-action="check-update" id="update-button">检查更新</button><button class="link" data-action="request-exit" id="exit-button">退出</button></footer>
   <div class="update-note" id="update-area" aria-live="polite" hidden><span id="update-detail"></span><button class="link" data-action="download" id="download">下载页面</button></div>
   </div>
   <section id="backlog-panel" aria-labelledby="backlog-title" hidden>
     <div class="backlog-heading"><div><h2 id="backlog-title">暂存消息</h2><span id="backlog-total"></span></div><button class="outline" id="backlog-close">返回</button></div>
     <p class="backlog-description" id="backlog-hint"></p>
+    <input id="backlog-search" type="search" placeholder="搜索消息或文件名" aria-label="搜索暂存消息">
     <div class="backlog-tools"><label><input id="backlog-select-all" type="checkbox">全选</label><button class="outline" id="backlog-clear" data-backlog="clear">清空</button></div>
     <div id="backlog-list" aria-label="暂存消息列表"></div>
     <p id="backlog-empty" hidden>没有暂存消息</p>

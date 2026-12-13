@@ -1,8 +1,8 @@
 export interface WeixinAccount { token: string; botId: string; userId: string; baseUrl: string }
 export interface DotProfile { id: string; name: string; roomId: string; accountId: string; userId: string; url: string }
 export interface LocalFile { path: string; name: string; mime: string }
-export interface DotAttachment { id: string; name: string; mime: string; url?: string }
-export interface DotMessage { id: string; text: string; createdAt: string; complete: boolean; attachments: DotAttachment[]; interactive?: { kind: 'card' | 'browser' } }
+export interface DotAttachment { id: string; name: string; mime: string; url?: string; snapshot?: boolean }
+export interface DotMessage { id: string; text: string; createdAt: string; complete: boolean; attachments: DotAttachment[]; interactive?: { kind: 'card' | 'browser'; options?: string[] } }
 export interface WeixinItem {
   type?: number;
   text_item?: { text?: string };
@@ -30,7 +30,7 @@ export interface BridgeState {
   savedConnections?: Record<string, ConnectionProgress & { dot?: DotProfile }>;
 }
 export type ConnectionProgress = Pick<BridgeState, 'weixinCursor' | 'weixinPrimed' | 'dotCursor' | 'dotPending' | 'dotPendingSince' | 'contextToken' | 'weixinSendError' | 'inbound' | 'outbound'>;
-export type BridgeTask = 'weixinReceive' | 'dotReceive' | 'dotSend' | 'textSend' | 'mediaSend';
+export type BridgeTask = 'weixinReceive' | 'dotReceive' | 'dotSend' | 'textSend' | 'mediaSend' | 'linkSend';
 export interface RetryStatus { attempt: number; nextRetryAt?: number }
 export type ConnectionStatus = 'idle' | 'waiting' | 'ready' | 'error';
 export interface AppStatus {

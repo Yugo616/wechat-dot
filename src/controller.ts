@@ -6,6 +6,7 @@ import { UpdateController } from './updates/controller';
 import { finishMacInstall, removeMacStage, scheduleMacInstall, stageMacUpdate } from './updates/mac-install';
 import { loadConfig, type Config } from './config';
 import { connectionKey, StateStore } from './state';
+import { isDeepStrictEqual } from 'node:util';
 import { backlogSnapshot, countBacklog } from './backlog';
 import { WeixinClient, WeixinExpiredError } from './weixin/client';
 import { DotClient } from './dot/client';
@@ -27,7 +28,7 @@ export interface DesktopHost {
 
 export async function createController(host: DesktopHost, suppliedConfig?: Config) {
   const config = suppliedConfig ?? await loadConfig(host.appDirectory, host.userDirectory);
-  const store = new StateStore(host.userDirectory); await store.load();
+  const store = new StateStore(host.userDirectory, config.storage.completedHistoryLimit); await store.load();
   const weixin = new WeixinClient(config.weixin, host.version, store.data.weixin);
   const dot = new DotClient(config.dot);
   const engine = host.createUpdater(config);
@@ -63,13 +64,21 @@ export async function createController(host: DesktopHost, suppliedConfig?: Confi
     weixinDetail: store.data.weixin ? '扫码绑定已保存' : '用手机微信扫码', dotDetail: store.data.dot?.name ?? '在浏览器中登录 ChatGPT', dotName: store.data.dot?.name,
     detail: store.data.dot && store.data.weixin ? '点击开始转发，即可在微信里聊天。' : '先扫码绑定微信，再登录 ChatGPT。', version: host.version, extension: config.dot.browser === 'extension', exitAction: store.data.exitAction };
   const show = () => host.show();
+  let publishedState: typeof store.data | undefined;
   function publish(patch: Partial<AppStatus>): void {
     const wasRunning = status.running;
     const hadAccessError = status.dot === 'error' || status.weixin === 'error';
     if (patch.dot === 'error' || patch.weixin === 'error') resumeAfterLogin ||= Boolean(status.running || status.connecting);
     if (patch.running) resumeAfterLogin = false;
-    status = { ...status, ...patch, weixinSendError: store.data.weixinSendError, skippedMessages: countBacklog(store.data), backlogConnection: connectionKey(store.data) ?? '' };
+    const previous = status;
+    status = { ...status, ...patch, weixinSendError: store.data.weixinSendError };
+    if (publishedState !== store.data) {
+      publishedState = store.data;
+      status.skippedMessages = countBacklog(store.data);
+      status.backlogConnection = connectionKey(store.data) ?? '';
+    }
     if (patch.running || patch.dot === 'error' || patch.weixin === 'error') status.connecting = false;
+    if (isDeepStrictEqual(previous, status)) return;
     host.publish(status);
     if (status.running && !wasRunning) {
       host.hide();
@@ -101,7 +110,10 @@ export async function createController(host: DesktopHost, suppliedConfig?: Confi
       if (quitting || generation !== discoveryGeneration) return;
       dot.profile = store.data.dot;
       publish({ dot: 'ready', dotName: profile.name, dotDetail: profile.name, detail: status.running ? '现在可以在微信里聊天了。' : '点击开始转发，即可在微信里聊天。', problem: undefined, dotRetry: undefined });
-      if (status.connecting && status.weixin === 'ready' && store.data.weixin && !status.running) await bridge.start();
+      if (status.connecting && status.weixin === 'ready' && store.data.weixin && !status.running) {
+        if (config.dot.browser === 'external') await dot.showConversation(false);
+        if (!quitting && generation === discoveryGeneration && status.connecting) await bridge.start();
+      }
     } catch (e) {
       if (quitting || generation !== discoveryGeneration) return;
       if (e instanceof DotAccessError) {

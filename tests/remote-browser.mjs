@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { buildExtension } from '../scripts/extension.mjs';
+import { fixtureArguments, headed } from './fixture-browser.cjs';
 
 const require = createRequire(import.meta.url);
 const { ExtensionBrowser } = require('../src/dot/extension-browser.ts');
@@ -34,6 +35,7 @@ const server = createServer(async (req, res) => {
 });
 server.listen(0); await once(server, 'listening'); const base = `http://127.0.0.1:${server.address().port}`;
 const config = { ...defaults.dot, homeUrl: base + '/', requestTimeoutMs: 15000, pollIntervalMs: 200, remote: { ...defaults.dot.remote, leaseMs: 15000 } };
+config.backgroundArguments = fixtureArguments(config.backgroundArguments);
 await buildExtension(resources, config);
 configureRuntime({ userDirectory: data, extensionDirectory: resources, fetch });
 const browser = new ExtensionBrowser(config);
@@ -46,7 +48,8 @@ try {
   await remote('bind'); await remote('start'); frame = await remote('frame');
   assert.ok(frame.image.startsWith('/9j/')); assert.ok(frame.width > 0 && frame.height > 0);
   await click(100, 60); await wait(() => events.some(e => e.kind === 'click'), 'trusted click did not reach the page');
-  const pressed = events.find(e => e.kind === 'click'); assert.equal(pressed.trusted, true); assert.equal(pressed.webdriver, false);
+  const pressed = events.find(e => e.kind === 'click'); assert.equal(pressed.trusted, true);
+  if (headed) assert.equal(pressed.webdriver, false, 'normal Chrome should use the production login mode');
   await click(100, 130); await remote('input', { input: { kind: 'text', text: '中文 remote input' } });
   await wait(() => events.some(e => e.kind === 'input' && e.value === '中文 remote input'), 'Chinese input failed');
   await click(80, 200); frame = await remote('frame'); assert.equal(frame.fileChooser.multiple, false);
@@ -66,5 +69,5 @@ try {
   assert.equal((await remote('frame')).tabId, child.id);
   await remote('stop'); await assert.rejects(remote('frame'), /结束/);
   assert.equal(new URL(await browser.url()).origin, base, 'original dot connection remains usable');
-  console.log('PASS: real dedicated Chrome: JPEG frames, trusted clicks, webdriver false, Chinese text, file upload, drag, cross-origin iframe, scroll, child tab, stop and original connection reuse. Local fixtures only.');
+  console.log('PASS: dedicated Chrome (' + (headed ? 'window' : 'headless') + '), JPEG, trusted clicks, Chinese text, file upload, drag, iframe, scroll, child tab, stop and connection reuse. Local fixtures only.');
 } finally { await browser.dispose(); server.closeAllConnections(); await new Promise(r => server.close(r)); await rm(data, { recursive: true, force: true, maxRetries: 4 }); }

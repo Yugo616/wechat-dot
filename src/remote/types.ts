@@ -1,3 +1,14 @@
+type Point = { x: number; y: number };
+export type ChatGrid = { key: string; columns: number; rows: number; width: number; height: number };
+export type ChatAction =
+  | { kind: 'screen' | 'next' | 'previous' | 'grid' }
+  | { kind: 'point'; key: string; from: Point }
+  | { kind: 'drag'; key: string; from: Point; to: Point }
+  | { kind: 'choice'; messageId: string; label: string }
+  | { kind: 'click' | 'fill'; key: string; text?: string };
+export type ChatControl = { key: string; label: string; kind: 'button' | 'field' };
+export type ChatResult = { controls: ChatControl[]; image?: string; grid?: ChatGrid };
+
 export type RemoteInput = (
   | { kind: 'click'; x: number; y: number }
   | { kind: 'drag'; x: number; y: number; toX: number; toY: number }

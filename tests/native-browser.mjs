@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { createCipheriv, createDecipheriv } from 'node:crypto';
 import { encode } from 'silk-wasm';
 import { buildExtension } from '../scripts/extension.mjs';
+import { fixtureArguments } from './fixture-browser.cjs';
 import { nativeClient } from './native-client.mjs';
 
 const data = await mkdtemp(join(tmpdir(), 'wechat-dot-native-browser-'));
@@ -18,7 +19,7 @@ const version = JSON.parse(await readFile('package.json', 'utf8')).version;
 const profile = join(data, defaults.dot.runtime.profileDirectory, 'Default');
 await mkdir(profile, { recursive: true });
 await writeFile(join(profile, 'Preferences'), JSON.stringify({ profile: { exit_type: 'Crashed', exited_cleanly: false } }));
-let client, pageLoads = 0, incoming = [], sent = [], nativeSends = [], transcripts = 0, ticket;
+let client, pageLoads = 0, incoming = [], sent = [], nativeSends = [], transcripts = 0, ticket, choices = 0;
 const messages = [{ id: 'history', account_user_id: 'dot-member', content: { text: '历史不要重发' } }];
 const uploaded = new Map(), cdn = [], key = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
 const picture = Buffer.from('89504e470d0a1a0aff0080abcd', 'hex'), document = Buffer.from('native fixture 文档');
@@ -54,8 +55,9 @@ const server = createServer(async (req, res) => {
       return res.end(JSON.stringify({ items, next_cursor: null }));
     }
     if (url.pathname === '/seen') { pageLoads++; return res.end('{}'); }
+    if (url.pathname === '/choice') { choices++; return res.end('{}'); }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end(`<!doctype html><form><input type="file" multiple onchange="upload(this.files)"><div contenteditable="true" role="textbox"></div><button type="button" aria-label="发送消息" onclick="send()">发送</button></form><script>
+    res.end(`<!doctype html><main><div data-message-id="cities"><button onclick="fetch('/choice')">香港</button></div></main><form><input type="file" multiple onchange="upload(this.files)"><div contenteditable="true" role="textbox"></div><button type="button" aria-label="发送消息" onclick="send()">发送</button></form><script>
       let files=[];fetch('/seen');
       async function upload(selected){for(const file of selected){const data=new FormData();data.append('file',file);const entry=await fetch('/backend-api/messaging/rooms/room/files',{method:'POST',body:data}).then(r=>r.json());files.push({type:'file',file_id:entry.id});}}
       async function send(){const editor=document.querySelector('[contenteditable]'),request_id=crypto.randomUUID();await fetch('/backend-api/messaging/rooms/room/messages',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer fixture','ChatGPT-Account-Id':'fixture-account'},body:JSON.stringify({content:{text:editor.innerText,attachments:files},request_id,idempotency_token:request_id})});editor.innerText='';files=[];document.querySelector('input').value='';}
@@ -64,6 +66,7 @@ const server = createServer(async (req, res) => {
 });
 server.listen(0, '127.0.0.1'); await once(server, 'listening'); const base = `http://127.0.0.1:${server.address().port}`;
 const config = { homeUrl: base + '/', pollIntervalMs: 80, requestTimeoutMs: 4000, sendTimeoutMs: 5000 };
+config.backgroundArguments = fixtureArguments(defaults.dot.backgroundArguments);
 await buildExtension(join(resources, 'browser-connection'), config);
 await writeFile(join(resources, 'app-update.yml'), '{}');
 await writeFile(join(data, 'config.json'), JSON.stringify({ dot: config, weixin: { baseUrl: base, cdnUrl: base, retryDelayMs: 50, longPollTimeoutMs: 500 } }));
@@ -87,6 +90,25 @@ try {
   await client.close(); client = nativeClient(host); await waitFor(async () => (await client.request('status')).running, 'Saved connection did not resume');
   assert.equal(sent.length, 6, 'Restart must not replay delivered messages');
   messages.push({ id: 'proactive', account_user_id: 'dot-member', content: { text: '主动消息' } }); await waitFor(() => sent.length === 7, 'Native proactive message failed');
+  const ordinary = nativeSends.length;
+  messages.push({ id: 'cities', account_user_id: 'dot-member', content: { elicitation: { options: ['香港', '上海'] } } });
+  await waitFor(() => sent.length === 8, 'Missing WeChat menu');
+  assert.match(sent.at(-1).item_list[0].text_item.text, /1.*香港[\s\S]*2.*上海/);
+  enqueue('choose', [{ type: 1, text_item: { text: '选1' } }]);
+  await waitFor(() => sent.length === 9, 'No choice feedback');
+  assert.match(sent.at(-1).item_list[0].text_item.text, /已点击.*香港/);
+  await waitFor(() => choices === 1, 'The browser did not get the WeChat selection');
+  enqueue('choose', [{ type: 1, text_item: { text: '选1' } }]);
+  enqueue('screen', [{ type: 1, text_item: { text: '看画面' } }]);
+  await waitFor(() => sent.length >= 10, 'Missing WeChat screenshot caption');
+  assert.match(sent[9].item_list[0].text_item.text, /香港/, client.log());
+  await waitFor(() => sent.length >= 11, 'Missing WeChat screenshot');
+  assert.match(sent.at(-2).item_list[0].text_item.text, /香港/);
+  assert.equal(sent.at(-1).item_list[0].type, 2);
+  assert.equal(cdn.at(-1).subarray(0, 3).toString('hex'), 'ffd8ff');
+  assert.equal(choices, 1); assert.equal(nativeSends.length, ordinary);
+  assert.equal((await client.request('status')).remoteActive ?? false, false);
+  console.log('PASS: WeChat-only menu, original card click, duplicate suppression and JPEG delivery with no tunnel.');
   await client.request('action', 'pause'); await client.close(); client = nativeClient(host); assert.equal((await client.request('status')).running, false);
   console.log('PASS: bundled Node + dedicated browser: unclean-exit startup, login, text, image/file bytes, voice fallback, supplied transcript, proactive reply, dedup and paused restart. Local fixtures only.');
 } finally { await client?.close(); server.closeAllConnections(); server.close(); await rm(data, { recursive: true, force: true, maxRetries: 4 }); }

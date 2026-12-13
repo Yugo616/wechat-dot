@@ -2,6 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeDotMessage, collectNewMessages, messageBaseline } from '../src/dot/protocol';
 
+test('visible structured text, tables, citations and media files do not disappear with rich replies', () => {
+  const message = normalizeDotMessage({ id: 'rich', raw_messages: [
+    { author: { role: 'assistant' }, channel: 'final', content: { parts: [
+      { type: 'text', text: '今天的安排' }, { type: 'table', headers: ['时间', '事项'], rows: [['上午', '开会']] },
+      { type: 'text', hidden: true, text: 'private' }
+    ] }, metadata: { citations: [{ title: '来源', url: 'https://example.test/source' }, { url: 'javascript:private' }] } }
+  ], attachments: [{ type: 'video', file_id: 'video-id', name: '预览.mp4' }, { type: 'audio', file: { id: 'voice-id', name: '录音.mp3' } }] }, new Set())!;
+  assert.match(message.text, /今天的安排[\s\S]*上午.*开会[\s\S]*https:\/\/example.test\/source/);
+  assert.doesNotMatch(message.text, /private|object Object/);
+  assert.deepEqual(message.attachments.map(a => a.name), ['预览.mp4', '录音.mp3']);
+});
+
 test('dot participant messages are recognized even when the room uses a user-shaped envelope', () => {
   const result = normalizeDotMessage({ id: 'd1', account_user_id: 'agent-member', created_at: '2026-10-08T01:00:00Z', content: { text: '完成了', attachments: [{ type: 'file', file_id: 'f1', file: { name: '报告.pdf', mime_type: 'application/pdf' } }] } }, new Set(['agent-member']));
   assert.equal(result?.text, '完成了'); assert.equal(result?.attachments[0].name, '报告.pdf');

@@ -13,8 +13,38 @@ import { MediaStore, MessageContentError } from './media';
 import { WeixinMedia } from './weixin/media';
 import { silkToWav } from './weixin/voice';
 import { connectionRetry } from './status';
+import { cardText, ChatMenu, screenText, seeScreen } from './remote/chat';
+import type { ChatAction } from './remote/types';
 
 class ExpiredMessageError extends Error {}
+function lastContext(jobs: InboundJob[]): string | undefined {
+  for (let i = jobs.length - 1; i >= 0; --i) if (jobs[i].message.context_token) return jobs[i].id;
+}
+
+// A single pending signal also covers arrivals while the worker is busy.
+class Wake {
+  private pending = false;
+  private resolve?: () => void;
+  notify() {
+    if (this.resolve) this.resolve();
+    else this.pending = true;
+  }
+  async wait(signal: AbortSignal, ms?: number): Promise<void> {
+    if (this.pending || signal.aborted || ms === 0) { this.pending = false; return; }
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        this.resolve = undefined;
+        resolve();
+      };
+      const timer = ms === undefined ? undefined : setTimeout(finish, ms);
+      this.resolve = finish;
+      signal.addEventListener('abort', finish, { once: true });
+    });
+  }
+}
+
 async function filesAvailable(files: LocalFile[]): Promise<boolean> {
   try { await Promise.all(files.map(file => access(file.path))); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
@@ -24,12 +54,20 @@ export class Bridge {
   private controller?: AbortController;
   private tasks?: Promise<void>;
   private starting?: Promise<void>;
+  private readonly workers = new Map<BridgeTask, Wake>();
+  private wakeReplies(): void {
+    this.workers.get('textSend')?.notify();
+    this.workers.get('mediaSend')?.notify();
+    this.workers.get('linkSend')?.notify();
+  }
   private failures = new Map<BridgeTask, { error: Error; retry?: RetryStatus }>();
   private readonly media: MediaStore;
+  private readonly chat: ChatMenu;
   private readonly weixinMedia: WeixinMedia;
   constructor(readonly store: StateStore, readonly weixin: WeixinClient, readonly dot: DotClient, readonly config: Config, readonly status: (patch: Partial<AppStatus>) => void,
     private remote?: { link(): Promise<string>; close(): Promise<void> }) {
     this.media = new MediaStore(store.directory, config.storage);
+    this.chat = new ChatMenu(config.storage.maxBacklogAgeMs);
     this.weixinMedia = new WeixinMedia(weixin, this.media);
   }
   async primeWeixin(signal?: AbortSignal): Promise<void> {
@@ -72,25 +110,59 @@ export class Bridge {
       await this.store.update(s => { s.enabled = true; });
       if (controller.signal.aborted) return;
       this.failures.clear();
+      this.chat.reset();
       this.status({ running: true, detail: '现在可以在微信里聊天了。', needsReview: false, problem: undefined, weixinRetry: undefined, dotRetry: undefined, retries: {} });
       const signal = controller.signal, interval = this.config.dot.pollIntervalMs;
+      const activeInterval = Math.min(interval, this.config.dot.activePollIntervalMs);
+      let activeUntil = 0, lastCheck = 0;
+      const onUpdate = () => this.workers.get('dotReceive')?.notify();
+      const onRemote = (active: boolean) => { if (active) this.chat.reset(); else this.workers.get('dotSend')?.notify(); };
+      this.dot.on?.('update', onUpdate);
+      this.dot.on?.('remote-active', onRemote);
       this.tasks = Promise.all([
         this.loop('weixinReceive', this.config.weixin.retryDelayMs, signal, async () => {
+          const started = Date.now();
           const page = await this.weixin.updates(this.store.data.weixinCursor, signal);
           if (signal.aborted) return;
-          await acceptWeixin(this.store, page.msgs ?? [], page.get_updates_buf);
+          const received = await acceptWeixin(this.store, page.msgs ?? [], page.get_updates_buf);
+          if (received) { this.workers.get('dotSend')?.notify(); this.wakeReplies(); }
           this.status({ weixin: 'ready', weixinDetail: '扫码绑定已保存', weixinSendError: this.store.data.weixinSendError });
+          return received ? 0 : Math.max(0, this.config.weixin.retryDelayMs - (Date.now() - started));
         }),
         this.loop('dotReceive', interval, signal, async () => {
+          const remaining = lastCheck + activeInterval - Date.now();
+          if (remaining > 0) await delay(remaining, undefined, { signal });
+          await this.expire();
+          signal.throwIfAborted();
+          lastCheck = Date.now();
           const messages = await this.dot.messages(this.store.data.dotCursor ?? '', this.store.data.dotPending);
           if (signal.aborted) return;
           this.skipped(await acceptDot(this.store, messages, this.dot.members, this.config.storage.maxBacklogAgeMs));
-          this.status({ dot: 'ready', dotDetail: this.dot.profile?.name ?? '我的 dot', updatedAt: new Date().toISOString() });
+          if (messages.length) this.wakeReplies();
+          this.status({ dot: 'ready', dotDetail: this.dot.profile?.name ?? '我的 dot' });
+          return Date.now() < activeUntil ? activeInterval : interval;
         }),
-        this.loop('dotSend', interval, signal, () => this.submit(signal)),
+        this.loop('dotSend', interval, signal, async () => {
+          const job = nextInbound(this.store.data);
+          await this.submit(signal);
+          const next = nextInbound(this.store.data);
+          if (job && job.id !== next?.id) {
+            if (this.store.data.inbound.find(j => j.id === job.id)?.dotMessageId) {
+              activeUntil = Date.now() + this.config.dot.activePollWindowMs;
+              onUpdate();
+            } else this.wakeReplies();
+            if (next) return 0;
+          }
+          if (next) return interval;
+        }),
         this.loop('textSend', interval, signal, () => this.deliver(signal, 'text')),
-        this.loop('mediaSend', interval, signal, () => this.deliver(signal, 'media'))
-      ]).then(() => {});
+        this.loop('mediaSend', interval, signal, () => this.deliver(signal, 'media')),
+        this.loop('linkSend', interval, signal, () => this.deliver(signal, 'link'))
+      ]).then(() => {}).finally(() => {
+        this.dot.off?.('update', onUpdate);
+        this.dot.off?.('remote-active', onRemote);
+        this.workers.clear();
+      });
     })();
     try { await this.starting; }
     catch (e) {
@@ -118,6 +190,11 @@ export class Bridge {
   }
   async manageBacklog(action: 'restore' | 'clear', selection: BacklogSelection): Promise<number> {
     const changed = await manageBacklog(this.store, action, selection);
+    if (changed && action === 'restore') {
+      this.workers.get('dotSend')?.notify();
+      this.workers.get('dotReceive')?.notify();
+      this.wakeReplies();
+    }
     this.status({ skippedMessages: countBacklog(this.store.data) });
     return changed;
   }
@@ -130,35 +207,38 @@ export class Bridge {
     for (const [task, failure] of this.failures) {
       if (failure.retry) {
         retries[task] = { ...failure.retry };
-        const text = connectionRetry(failure.error) ?? '附件暂未送达，正在自动重试。新的文字消息可以继续收发。';
+        const text = connectionRetry(failure.error) ?? (task === 'linkSend' ? '正在重新获取操作页链接。' : '附件暂未送达，正在自动重试。新的文字消息可以继续收发。');
         if (task === 'weixinReceive' || task === 'textSend') weixinRetry = text;
         else dotRetry = text;
       } else problem ??= failure.error.message;
     }
     this.status({ retries, problem, weixinRetry, dotRetry, needsReview: Boolean(this.failures.get('dotSend') && !this.failures.get('dotSend')!.retry && nextInbound(this.store.data)?.phase === 'sending') });
   }
-  private async loop(task: BridgeTask, interval: number, signal: AbortSignal, operation: () => Promise<void>): Promise<void> {
+  private async loop(task: BridgeTask, interval: number, signal: AbortSignal, operation: () => Promise<number | void>): Promise<void> {
+    const wake = new Wake();
+    this.workers.set(task, wake);
     while (!signal.aborted) {
       try {
-        await this.expire();
-        if (signal.aborted) break;
         const previous = this.failures.get(task);
         if (previous?.retry) {
           previous.retry = { attempt: previous.retry.attempt + 1 };
           this.publishFailures();
         }
-        await operation();
+        const pause = await operation();
         if (signal.aborted) break;
         if (this.failures.delete(task)) this.publishFailures();
+        await wake.wait(signal, pause ?? undefined);
       } catch (e) {
         if (signal.aborted) break;
         if (e instanceof DotAccessError || e instanceof WeixinExpiredError) { await this.stopForAccess(e); break; }
-        const retryable = connectionRetry(e) || task === 'mediaSend' || /会自动重试/.test((e as Error).message);
+        const retryable = connectionRetry(e) || task === 'mediaSend' || task === 'linkSend' || /会自动重试/.test((e as Error).message);
         this.failures.set(task, { error: e as Error, retry: retryable ? { attempt: this.failures.get(task)?.retry?.attempt ?? 1, nextRetryAt: Date.now() + interval } : undefined });
         if (task === 'weixinReceive') this.status({ weixin: retryable ? 'ready' : 'error', weixinDetail: retryable ? '扫码绑定已保存' : (e as Error).message });
         this.publishFailures();
+        // Traffic must not short-circuit a network retry cooldown.
+        if (retryable) await delay(interval, undefined, { signal }).catch(() => {});
+        else await wake.wait(signal, interval);
       }
-      await delay(interval, undefined, { signal }).catch(() => {});
     }
   }
   private async stopForAccess(error: DotAccessError | WeixinExpiredError): Promise<void> {
@@ -174,6 +254,40 @@ export class Bridge {
     try { await this.submitNext(signal); }
     catch (error) { if (!(error instanceof DotRemoteBusyError)) throw error; }
   }
+  private async chatAction(job: InboundJob, action: ChatAction | string, signal?: AbortSignal): Promise<void> {
+    const id = `chat-control:${job.id}`;
+    // A button can commit a change. Record consumption before dispatch, including on restart.
+    await this.store.update(s => {
+      signal?.throwIfAborted();
+      s.inbound.find(j => j.id === job.id)!.phase = 'done';
+    });
+    let text = typeof action === 'string' ? action : '', file: LocalFile | undefined;
+    if (typeof action !== 'string') {
+      try {
+        signal?.throwIfAborted();
+        const result = await this.dot.interact(action);
+        signal?.throwIfAborted();
+        if (result.image) {
+          file = await this.media.save(this.store.data.weixin!.botId + ':' + id, 'dot.jpg', Buffer.from(result.image, 'base64'), 'image/jpeg');
+          this.chat.stage(id, result.controls, result.grid);
+          text = screenText(result.controls, this.config.weixin.maxTextLength, result.grid);
+        } else text = action.kind === 'choice' ? `已点击「${action.label}」。` : '已操作。';
+        this.workers.get('dotReceive')?.notify();
+      } catch (error) {
+        if (signal?.aborted) return;
+        if (error instanceof DotAccessError) throw error;
+        text = action.kind === 'screen' || action.kind === 'grid' ? '暂时看不到画面，请稍后重试或发「打开操作页」。'
+          : /画面变了|找不到原卡片/.test((error as Error).message) ? (error as Error).message : '操作结果未确认，没有重复操作。' + seeScreen;
+      }
+    }
+    const part = splitText(text, this.config.weixin.maxTextLength).length;
+    await this.store.update(s => {
+      const attachments = file ? [{ id, name: file.name, mime: file.mime, snapshot: true }] : [];
+      s.outbound.push({ id, phase: 'pending', part: 0, queuedAt: Date.now(), ...(file ? { media: { [part]: { file } } } : {}),
+        message: { id, text, attachments, complete: true, createdAt: new Date().toISOString() } });
+    });
+    this.wakeReplies();
+  }
   private async submitNext(signal?: AbortSignal): Promise<void> {
     await this.expire();
     for (const expired of this.store.data.inbound.filter(j => j.expired && j.composing)) {
@@ -184,7 +298,12 @@ export class Bridge {
     const job = nextInbound(this.store.data);
     if (!job) return;
     const items = job.message.item_list ?? [];
-    if (this.remote && job.phase === 'pending' && items.length === 1 && items[0].text_item?.text?.trim() === '打开操作页') {
+    const command = this.remote && job.phase === 'pending' && items.length === 1 && !items[0].ref_msg && items[0].text_item?.text?.trim();
+    if (command && command !== '打开操作页') {
+      const action = this.chat.parse(command);
+      if (action) return this.chatAction(job, job.restoredAt ? '旧操作已过期。' + seeScreen : action, signal);
+    }
+    if (command === '打开操作页') {
       await this.store.update(s => {
         s.inbound.find(j => j.id === job.id)!.phase = 'done';
         const id = `operation-page:${job.id}`;
@@ -250,6 +369,9 @@ export class Bridge {
   private async prepare(job: InboundJob): Promise<{ text: string; files: LocalFile[] }> {
     const texts: string[] = [], files: LocalFile[] = [];
     for (const [index, item] of (job.message.item_list ?? []).entries()) {
+      const ref = item.ref_msg?.message_item;
+      const quote = ref?.text_item?.text?.trim() || ref?.voice_item?.text?.trim() || ref?.file_item?.file_name || item.ref_msg?.title?.trim();
+      if (quote && (item.text_item?.text?.trim() || item.voice_item || item.file_item || item.image_item)) texts.push(`引用「${quote}」`);
       if (item.text_item?.text) texts.push(item.text_item.text);
       const key = `${this.store.data.weixin?.botId}:${job.id}:${index}`;
       if (item.image_item || item.file_item) {
@@ -268,10 +390,12 @@ export class Bridge {
       }
     }
     const prepared = { text: texts.join('\n'), files };
-    await this.store.update(s => { s.inbound.find(j => j.id === job.id)!.prepared = prepared; });
+    if (files.length || job.message.item_list?.some(item => item.voice_item)) {
+      await this.store.update(s => { s.inbound.find(j => j.id === job.id)!.prepared = prepared; });
+    }
     return prepared;
   }
-  private async deliver(signal: AbortSignal, kind: 'text' | 'media' | 'all' = 'all'): Promise<void> {
+  private async deliver(signal: AbortSignal, kind: 'text' | 'media' | 'link' | 'all' = 'all'): Promise<void> {
     await this.expire();
     if (!this.store.data.contextToken || this.store.data.weixinSendError) return;
     for (const job of this.store.data.outbound.filter(j => j.phase !== 'done' && j.message.complete)) {
@@ -280,11 +404,13 @@ export class Bridge {
         ...job.message.attachments.map(attachment => ({ attachment })),
         ...(job.message.interactive ? [{ interactive: true }] : [])
       ];
-      const textCount = parts.length - job.message.attachments.length - (job.message.interactive ? 1 : 0);
-      if (kind === 'media' && job.part < textCount) continue;
+      if (job.part >= parts.length && (kind === 'text' || kind === 'all')) {
+        await this.store.update(s => { s.outbound.find(j => j.id === job.id)!.phase = 'done'; });
+      }
       for (let i = job.part; i < parts.length; i++) {
         if (signal.aborted) return;
-        if (kind === 'text' && i >= textCount) break;
+        const owner = parts[i].attachment ? 'media' : job.id.startsWith('operation-page:') ? 'link' : 'text';
+        if (kind !== 'all' && kind !== owner) break;
         await this.expire();
         if (signal.aborted) return;
         if (this.store.data.outbound.find(j => j.id === job.id)!.phase === 'done') break;
@@ -298,6 +424,7 @@ export class Bridge {
             let cached = this.store.data.outbound.find(j => j.id === job.id)!.media?.[i];
             if (cached && !cached.item && !await filesAvailable([cached.file])) cached = undefined;
             if (!cached) {
+              if (parts[i].attachment!.snapshot) throw new MessageContentError('画面已过期，请重新发「看画面」。');
               const file = await this.dot.download(parts[i].attachment!, this.media);
               await this.store.update(s => { (s.outbound.find(j => j.id === job.id)!.media ??= {})[i] = { file }; });
               cached = { file };
@@ -311,8 +438,10 @@ export class Bridge {
             item = { type: 1, text_item: { text: `WeChat Dot：附件「${parts[i].attachment!.name}」无法转发。${contentError}\n可在 dot 中查看原文件。` } };
           }
         } else if (parts[i].interactive) {
-          const link = await this.remote?.link();
-          item = { type: 1, text_item: { text: link ? `打开操作页：\n${link}\n在里面直接操作 dot。链接失效后，发“打开操作页”即可重新获取。` : 'dot 有一项互动操作，请在 ChatGPT 中处理。' } };
+          const link = job.id.startsWith('operation-page:') ? await this.remote?.link() : undefined;
+          const text = link ? `打开操作页：\n${link}\n链接失效后，发「打开操作页」重新获取。`
+            : this.remote ? cardText(job.message.interactive!, this.config.weixin.maxTextLength) : 'dot 有一项互动操作，请在 ChatGPT 中处理。';
+          item = { type: 1, text_item: { text } };
         } else item = { type: 1, text_item: { text: parts[i].text! } };
         if (signal.aborted) return;
         await this.expire();
@@ -320,26 +449,34 @@ export class Bridge {
         if (this.store.data.outbound.find(j => j.id === job.id)!.phase === 'done') break;
         if (this.store.data.weixinSendError) return;
         const context = this.store.data.contextToken!;
-        const lastContextMessageId = this.store.data.inbound.filter(j => j.message.context_token).at(-1)?.id;
+        const lastContextMessageId = lastContext(this.store.data.inbound);
         try { await this.weixin.send([item], context, clientId); }
         catch (error) {
           if (!(error instanceof WeixinSendRejectedError)) throw error;
           await this.store.update(s => {
-            if (s.contextToken === context && s.inbound.filter(j => j.message.context_token).at(-1)?.id === lastContextMessageId) s.weixinSendError = error.message;
+            if (s.contextToken === context && lastContext(s.inbound) === lastContextMessageId) s.weixinSendError = error.message;
           });
           this.status({ weixinSendError: this.store.data.weixinSendError });
           return;
         }
-        await this.store.update(s => { s.outbound.find(j => j.id === job.id)!.part = i + 1; });
-      }
-      if (this.store.data.outbound.find(j => j.id === job.id)!.part >= parts.length) {
-        await this.store.update(s => { s.outbound.find(j => j.id === job.id)!.phase = 'done'; });
-        this.status({ detail: 'dot 的回复已送到微信。' });
+        const finished = i + 1 === parts.length;
+        await this.store.update(s => {
+          const current = s.outbound.find(j => j.id === job.id)!;
+          current.part = i + 1;
+          if (finished) { current.phase = 'done'; delete current.expired; }
+        });
+        if (finished) {
+          this.chat.delivered(job.id, job.message.interactive?.options);
+          this.status({ detail: 'dot 的回复已送到微信。' });
+        }
+        else if (owner === 'media' && parts[i + 1].interactive) this.workers.get('textSend')?.notify();
+        else if (owner === 'text' && parts[i + 1].attachment) this.workers.get('mediaSend')?.notify();
       }
     }
   }
   async resolveUncertain(retry: boolean): Promise<void> {
     await this.store.update(s => { const job = nextInbound(s); if (job?.phase === 'sending') { job.phase = retry ? 'pending' : 'done'; delete job.lastError; if (retry) delete job.requestId; } });
+    this.workers.get('dotSend')?.notify();
     this.status({ needsReview: false });
   }
 }

@@ -65,7 +65,12 @@ pub fn event(app: &AppHandle, backend: &Arc<Backend>, message: &Value) {
     let value = &message["value"];
     match message["event"].as_str() {
         Some("status") => {
-            *backend.status.lock().unwrap() = value.clone(); let _ = app.emit("status", value);
+            let previous = std::mem::replace(&mut *backend.status.lock().unwrap(), value.clone());
+            let _ = app.emit("status", value);
+            // Progress and message details do not change the native menu.
+            if ["running", "connecting", "dot", "weixin", "summaryTitle", "exitAction"]
+                .iter().all(|&key| previous[key] == value[key])
+                && (previous["update"]["phase"] == "ready") == (value["update"]["phase"] == "ready") { return; }
             let app = app.clone(); let state = value.clone();
             let _ = app.clone().run_on_main_thread(move || { let _ = update_tray(&app, &state); });
         }

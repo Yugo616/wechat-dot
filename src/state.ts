@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sameDotConnection } from './dot/profile';
+import defaults from '../config/defaults.json';
 export const emptyState = (): BridgeState => ({ version: 1, weixinCursor: '', inbound: [], outbound: [], enabled: false });
 export function connectionKey(s: BridgeState): string | undefined {
   if (!s.weixin || !s.dot) return;
@@ -12,10 +13,34 @@ function progress(s: ConnectionProgress): ConnectionProgress {
   const { weixinCursor, weixinPrimed, dotCursor, dotPending, dotPendingSince, contextToken, weixinSendError, inbound, outbound } = s;
   return { weixinCursor, weixinPrimed, dotCursor, dotPending, dotPendingSince, contextToken, weixinSendError, inbound, outbound };
 }
+// Older deliveries only need their receipts. Never compact a held message or owned draft.
+function compactHistory(state: BridgeState, limit: number): void {
+  if (!Number.isSafeInteger(limit) || limit < 1) return;
+  const { inbound, outbound } = state;
+  let keep = limit, hasContext = false;
+  if (inbound.length > limit) for (let i = inbound.length - 1; i >= 0; --i) {
+    const job = inbound[i];
+    const latest: boolean = !hasContext && Boolean(job.message.context_token);
+    hasContext ||= latest;
+    if (job.phase !== 'done' || job.expired || job.composing || keep-- > 0 || latest) continue;
+    if (job.queuedAt !== undefined || job.message.item_list || job.text || job.prepared) {
+      inbound[i] = { id: job.id, phase: 'done', dotMessageId: job.dotMessageId, message: {} };
+    }
+  }
+  keep = limit;
+  if (outbound.length > limit) for (let i = outbound.length - 1; i >= 0; --i) {
+    const job = outbound[i];
+    if (job.phase !== 'done' || job.expired || keep-- > 0) continue;
+    if (job.queuedAt !== undefined || job.message.text || job.media || job.message.attachments.length || job.message.interactive) {
+      outbound[i] = { id: job.id, phase: 'done', part: job.part, message: { id: job.id, text: '', createdAt: '', complete: true, attachments: [] } };
+    }
+  }
+}
 export class StateStore {
   data: BridgeState = emptyState();
   private writes: Promise<void> = Promise.resolve();
-  constructor(readonly directory: string) {}
+  private lastWrite?: string;
+  constructor(readonly directory: string, private readonly historyLimit = defaults.storage.completedHistoryLimit) {}
   async connectWeixin(account: WeixinAccount): Promise<void> {
     await this.connect(s => {
       if (!s.dot && s.weixin && (s.weixin.userId !== account.userId || s.weixin.botId !== account.botId)) {
@@ -56,9 +81,11 @@ export class StateStore {
   async load(): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     try {
-      const value = JSON.parse(await readFile(join(this.directory, 'state.json'), 'utf8'));
+      const contents = await readFile(join(this.directory, 'state.json'), 'utf8');
+      const value = JSON.parse(contents);
       if (value.version !== 1 || !Array.isArray(value.inbound) || !Array.isArray(value.outbound)) throw new Error('连接记录格式不兼容，请保留数据并更新程序。');
       this.data = { ...emptyState(), ...value };
+      this.lastWrite = contents;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -67,10 +94,14 @@ export class StateStore {
     const operation = this.writes.then(async () => {
       const next = structuredClone(this.data);
       change(next);
+      compactHistory(next, this.historyLimit);
+      const contents = JSON.stringify(next);
+      if (contents === this.lastWrite) return;
       const target = join(this.directory, 'state.json');
-      await writeFile(`${target}.tmp`, JSON.stringify(next), { mode: 0o600 });
+      await writeFile(`${target}.tmp`, contents, { mode: 0o600 });
       await rename(`${target}.tmp`, target);
       this.data = next;
+      this.lastWrite = contents;
     });
     this.writes = operation.catch(() => {});
     return operation;

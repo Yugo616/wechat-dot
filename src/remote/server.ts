@@ -221,7 +221,12 @@ export class RemotePanel {
     const respond = ({ status, value }: Result) => { if (!res.destroyed) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); } };
     try {
       const path = req.url?.split('?')[0];
-      if (req.method === 'GET' && path === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(remotePage.replace('__REMOTE_CONFIG__', JSON.stringify({ pollMs: this.config.remote.pollMs, requestTimeoutMs: this.config.remote.requestTimeoutMs, leaseMs: this.config.dot.remote.leaseMs, uploadTimeoutMs: this.config.dot.uploadTimeoutMs }))); return; }
+      if (req.method === 'GET' && path === '/') {
+        const { pollMs, idlePollMs, requestTimeoutMs } = this.config.remote;
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(remotePage.replace('__REMOTE_CONFIG__', JSON.stringify({ pollMs, idlePollMs, requestTimeoutMs, leaseMs: this.config.dot.remote.leaseMs, uploadTimeoutMs: this.config.dot.uploadTimeoutMs })));
+        return;
+      }
       const health = this.transport?.health;
       if (health && req.method === 'GET' && path === health.path) { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(health.value); return; }
       const session = this.session; if (!session) throw expired();

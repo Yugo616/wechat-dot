@@ -44,11 +44,26 @@ test('remote input is disabled before an explicit session and after it ends', as
   await assert.rejects(f.control.frame(), /结束|开启/);
 });
 
-test('retina screenshots are sized for the phone without changing click coordinates', async t => {
+test('a modal prompt uses the last frame without blocking on the frozen page', async t => {
+  const f = browserFixture(); t.after(() => f.control.stop()); await f.control.start(1);
+  const before = await f.control.frame();
+  f.api.debugger.onEvent.emit({ tabId: 1 }, 'Page.javascriptDialogOpening', { type: 'prompt', message: '请输入' });
+  const count = f.events.length, modal = await f.control.frame();
+  assert.equal(modal.image, before.image); assert.equal(modal.dialog?.message, '请输入');
+  assert.equal(f.events.length, count);
+  await f.control.input({ kind: 'dialog', text: '确认', accept: true });
+  assert.equal((await f.control.frame()).dialog, undefined);
+  await f.control.stop(); await f.control.start(1);
+  assert.equal((await f.control.frame()).dialog, undefined);
+});
+
+test('capture uses the existing viewport so a minimized browser does not have to repaint a resized surface', async t => {
   const f = browserFixture(); t.after(() => f.control.stop()); await f.control.start(1);
   const frame = await f.control.frame(); assert.equal(frame.width, 800); assert.equal(frame.height, 600);
   const capture = f.events.find(e => e.method === 'Page.captureScreenshot');
-  assert.deepEqual(capture?.params.clip, { x: 0, y: 0, width: 800, height: 600, scale: 0.6 });
+  assert.equal(capture?.params.fromSurface, true);
+  assert.equal(capture?.params.clip, undefined);
+  assert.ok(!f.events.some(e => e.method === 'Page.bringToFront'));
   await f.control.input({ kind: 'click', x: 0.5, y: 0.5 });
   assert.equal(f.events.find(e => e.method === 'Input.dispatchMouseEvent')?.params.x, 400);
 });

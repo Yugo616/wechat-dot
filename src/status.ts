@@ -27,7 +27,7 @@ export function connectionSummary(s: AppStatus): { title: string; detail: string
       : { name: 'recover-dot', label: '重连 dot' };
     return attention(s.problem, action);
   }
-  const labels: Record<BridgeTask, string> = { weixinReceive: '微信收取', dotReceive: 'dot 收取', dotSend: '问题发送', textSend: '回复发送', mediaSend: '附件发送' };
+  const labels: Record<BridgeTask, string> = { weixinReceive: '微信收取', dotReceive: 'dot 收取', dotSend: '问题发送', textSend: '回复发送', mediaSend: '附件发送', linkSend: '操作页发送' };
   const attempts = Object.entries(s.retries ?? {}).map(([task, retry]) => {
     const seconds = retry.nextRetryAt === undefined ? 0 : Math.max(0, Math.ceil((retry.nextRetryAt - Date.now()) / 1000));
     return `${labels[task as BridgeTask]}：${retry.nextRetryAt === undefined ? `正在第 ${retry.attempt} 次尝试` : seconds ? `第 ${retry.attempt} 次尝试未完成，${seconds} 秒后重试` : `第 ${retry.attempt} 次尝试未完成，正在准备重试`}。`;
@@ -35,5 +35,12 @@ export function connectionSummary(s: AppStatus): { title: string; detail: string
   const retry = attempts || s.weixinRetry || s.dotRetry;
   if (s.weixinSendError) return attention((s.running || s.connecting ? '请在手机微信里给机器人发一句话，收到后会自动恢复；过期回复会自动跳过。' : '开始转发后，在手机微信里给机器人发一句话即可继续；过期回复会自动跳过。') + (retry ? ' 连接也在自动重试。' : ''));
   if (retry) return { title: '正在自动重试', detail: attempts ? `${attempts} 无需操作。` : retry, attention: false, retrying: true };
+  if (!s.running && !s.connecting && (s.weixin !== 'ready' || s.dot !== 'ready')) {
+    const title = s.weixin === 'waiting' ? '用手机微信扫码' : s.dot === 'waiting' ? '登录 ChatGPT'
+      : s.weixin === 'ready' ? '登录你的 dot' : s.dot === 'ready' ? '绑定微信' : '连接微信和 dot';
+    const detail = s.weixin === 'waiting' ? s.weixinDetail : s.dot === 'waiting' ? s.dotDetail
+      : s.weixin === 'ready' ? '在专用窗口登录，程序会识别已有的 dot。' : '用手机扫码绑定，电脑无需安装微信。';
+    return { title, detail, attention: false, retrying: false };
+  }
   return { title: s.running ? '正在转发' : s.connecting ? '正在准备' : '转发已暂停', detail: s.connecting ? '正在检查登录，稍候会自动开始转发。' : s.detail, attention: false, retrying: false };
 }
